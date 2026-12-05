@@ -62,6 +62,6 @@ A small Rust menu-bar app that reminds you to take regular breaks.
 
 - [Guide](docs/guide.md): install paths, menu details, media pause permissions, AeroSpace, logs.
 - [Verification status](docs/verification.md): which checks have run and which are still open.
-- Specs: [configuration](SPEC-configuration.md), [timing](SPEC-reminder-timing.md), [reminder window](SPEC-reminder-window.md), [capability map](CAPABILITY-MAP.md).
+- Specs: [configuration](SPEC-configuration.md), [timing](SPEC-reminder-timing.md), [reminder window](SPEC-reminder-window.md), [capability map](CAPABILITY-MAP.md), [original design](docs/superpowers/specs/2026-09-27-break-reminder-design.md).
 
 Logs: `~/Library/Logs/break-reminder/` on macOS, or `${XDG_STATE_HOME:-$HOME/.local/state}/break-reminder/` on Linux. See [log details](docs/guide.md#logs).

@@ -2,7 +2,7 @@
 
 ## Objective
 
-Add a per-user installation command that makes Break Reminder discoverable in macOS Spotlight/Raycast and Linux application launchers, and enables startup after graphical login following a restart. This is one installation capability depending on the existing `reminder-window` application. The user approved the native installer approach on 2026-10-02; this document defines its behavior for review before implementation.
+Add a per-user installation command that makes Break Reminder discoverable in macOS Spotlight/Raycast and Linux application launchers, and enables startup after graphical login following a restart. This is one installation capability depending on the existing `reminder-window` application. The user approved the native installer approach on 2026-10-02; this document defines its behavior.
 
 Use the existing Rust application, macOS bundle command, and native OS registration files. Installation requires no administrator access. Linux retains the existing X11 and StatusNotifier-host requirements.
 
@@ -62,14 +62,14 @@ Use Rust 2024, the existing Rust 1.95 minimum, `rustfmt`, `Result` for I/O failu
 
 ## Files and verification
 
-Expected files: `scripts/install.sh`, `scripts/uninstall.sh`, a small runnable installer check under `scripts/`, `src/main.rs`, a focused instance-lock implementation/test if needed, and `README.md`. Reuse the existing macOS packager. Keep tests beside the Rust logic and avoid unrelated refactoring.
+Files: `scripts/install.sh`, `scripts/uninstall.sh`, their shared preflight `scripts/install-common.sh`, the installer check `scripts/check-install.sh`, the instance lock and its test in `src/main.rs`, `README.md`, and `docs/guide.md`. Reuse the existing macOS packager. Keep tests beside the Rust logic and avoid unrelated refactoring.
 
 ```sh
 cargo test --all-targets
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo build --release
-sh -n scripts/install.sh scripts/uninstall.sh
+sh -ec 'for script in scripts/*.sh; do sh -n "$script"; done'
 ./scripts/package-macos.sh
 ```
 

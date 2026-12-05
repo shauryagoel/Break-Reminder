@@ -4,7 +4,7 @@
 
 Provide one human-editable YAML file for all first-release break timing, media-pause, and appearance settings. A user can change the reminder interval, display duration, visible postpone choices, optional media pause, title, message, colors, background transparency, and optional image without recompiling. The module returns validated values to `reminder-timing` and `reminder-window`; it does not own either UI or scheduling.
 
-Default path on macOS and X11: `~/.config/break-reminder/config.yaml`. `--config PATH` overrides this path for development and testing. When the app starts, a missing file at either path gets the sample; `--check-config` reports a missing file as an error and creates nothing. The approved [capability map](CAPABILITY-MAP.md) defines this module as a dependency of the other two.
+Default path on macOS and X11: `~/.config/break-reminder/config.yaml`. `--config PATH` overrides this path for development and testing. When the app starts, a missing file at either path gets the sample; `--check-config` reports a missing file as an error and creates nothing. The approved [capability map](CAPABILITY-MAP.md) defines this module as a dependency of `reminder-timing` and `reminder-window`.
 
 ## YAML contract
 
@@ -14,7 +14,7 @@ The generated sample has these effective defaults:
 interval_minutes: 60
 duration_seconds: 30
 postpone_minutes: [10, 15]
-pause_media: false
+pause_media: false # Pause supported media when a break starts; leave it paused afterward.
 appearance:
   title: "Time for a break"
   message: "Step away from your screen and rest your eyes."
@@ -64,7 +64,7 @@ src/config.rs               Typed YAML loading, defaults, validation, path resol
 assets/default-config.yaml  Commented sample copied on first launch
 ```
 
-The later `reminder-timing` and `reminder-window` specs will name their own source files. Tests for this module live beside its parsing and validation code in `src/config.rs`.
+The `reminder-timing` and `reminder-window` specs list their own source files. Tests for this module live beside its parsing and validation code in `src/config.rs`.
 
 ## Code style
 

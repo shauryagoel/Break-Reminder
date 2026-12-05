@@ -55,7 +55,7 @@ cargo build --release
 
 On a Debian/Ubuntu X11 build host, install `libxcb-render0-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`, and `libssl-dev`, then run `cargo test --all-targets` and `cargo build --release`. The [eframe Linux instructions](https://docs.rs/crate/eframe/0.36.2) list these native prerequisites. These commands check compilation and logic; actual tray/window behavior needs a separate X11 session. The current Mac has no running Linux container, so an X11 host or CI runner is needed for that build gate.
 
-Normal `cargo run` uses `~/.config/break-reminder/config.yaml`. A short-lived temporary config with the minimum one-minute interval is used for manual overlay checks; the user's real config is not modified. Add a macOS packaging command that builds an `.app` with `LSUIElement=true` and a stable bundle ID, and document the equivalent X11 binary/run prerequisites.
+Normal `cargo run` uses `~/.config/break-reminder/config.yaml`. A short-lived temporary config with the minimum one-minute interval is used for manual overlay checks; the user's real config is not modified. `scripts/package-macos.sh` builds the `.app` with `LSUIElement=true` and the stable bundle ID `com.breakreminder.app`; [the guide](docs/guide.md#linuxx11) documents the X11 build and run prerequisites.
 
 ## Project structure
 
@@ -67,18 +67,21 @@ src/logging.rs         Daily rotating error log files
 src/media.rs           Bounded media commands, called off the parent UI thread
 src/overlay.rs         eframe viewports, rendering, image, and single action latch
 src/overlay/image.rs   Bounded image decode/fallback and contain/cover geometry
-src/overlay/keyboard.rs  Guarded native skip keys (Carbon on macOS, X11 grabs on Linux)
+src/overlay/keyboard.rs  One-second fresh-press guard for the native skip keys
+src/overlay/keyboard/macos.rs  Carbon hotkeys for Return, keypad Enter, and Escape
+src/overlay/keyboard/linux.rs  X11 passive key grabs for the same keys
 src/macos_window.rs    macOS-only AppKit window frame/level/focus adjustment
 src/config.rs          Existing validated YAML provider
 src/timing.rs          Existing pure timer provider
-assets/               Sample YAML and status/app icon assets if needed
+tests/logging.rs      Binary-level logging tests
+assets/               Sample YAML and app icon (.png/.icns); the tray icon is drawn in code
 scripts/              macOS app-bundle, install/uninstall, and runtime check scripts
 scripts/pause-media-macos.js  Built-in macOS automation, embedded in the binary
 README.md             Short overview: install, configure, menu
 docs/guide.md         Install details, media permissions, AeroSpace fallback, and X11 host requirements
 ```
 
-The file split may be smaller if a focused implementation stays readable. Keep protocol parsing and its tests beside the code that uses it; do not add a generic IPC framework.
+Keep protocol parsing and its tests beside the code that uses it; do not add a generic IPC framework.
 
 ## Code style
 

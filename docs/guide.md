@@ -44,7 +44,7 @@ Uninstall from this checkout after quitting:
 ./scripts/uninstall.sh
 ```
 
-On Linux, use the same `XDG_DATA_HOME` and `XDG_CONFIG_HOME` overrides for install and uninstall. Both commands require absolute paths and refuse symlink installation paths and control characters. Linux paths with double quotes, backticks, dollar signs, backslashes, percent signs, or equals signs are also rejected. Uninstall removes the Linux launcher icon along with the executable and desktop/autostart entries. It preserves `~/.config/break-reminder`, including your configuration and the persistent instance-lock file, and macOS logs. The lock is released when the app exits; its file can safely remain.
+On Linux, use the same `XDG_DATA_HOME` and `XDG_CONFIG_HOME` overrides for install and uninstall. Both commands require absolute paths and refuse symlink installation paths and control characters. Linux paths with double quotes, backticks, dollar signs, backslashes, percent signs, or equals signs are also rejected. Uninstall removes the Linux launcher icon along with the executable and desktop/autostart entries. It preserves `~/.config/break-reminder`, including your configuration and the persistent instance-lock file, and the log directory. The lock is released when the app exits; its file can safely remain.
 
 ## Building
 
@@ -165,7 +165,7 @@ If Vivaldi reports that executing JavaScript through AppleScript is turned off, 
 File logging starts before argument parsing and works with login startup, Finder, Spotlight, Raycast, dmenu, and terminal launches. It captures errors and warnings from the app and reminder subprocesses, including Rust panics and configuration checks. Log paths are independent of the working directory:
 
 - macOS: `~/Library/Logs/break-reminder/`
-- Linux: `${XDG_STATE_HOME:-$HOME/.local/state}/break-reminder/`. Empty or relative `XDG_STATE_HOME` values use the default under HOME; HOME must be absolute.
+- Linux: `${XDG_STATE_HOME:-$HOME/.local/state}/break-reminder/`. Empty or relative `XDG_STATE_HOME` values use the default under HOME, which must then be absolute.
 
 Files are named `break-reminder-YYYY-MM-DD.log` using the UTC date. Each line is a JSON record with a UTC timestamp, severity, process ID, run ID, entry point (`app`, `overlay`, or `check-config`), event, and message. Errors remain visible on stderr when a terminal is attached; logging leaves stdout available for configuration-check output and the reminder protocol. New log directories and files are private to the user (permissions 700 and 600).
 

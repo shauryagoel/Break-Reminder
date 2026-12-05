@@ -2,22 +2,76 @@
 
 Record of checks run so far, and checks still open. See the [README](../README.md) for usage.
 
-After `cargo build`, run `python3 scripts/check-macos-fullscreen.py` on macOS to check the reminder above a temporary native full-screen test app. The test app reactivates as the popup appears; it must retain keyboard focus at `READY` and during the countdown. The check also verifies the reminder stays above the same full-screen Space and preserves its full countdown. It closes both test processes automatically. Run native GUI checks outside a filesystem sandbox that blocks macOS window services.
+## Gate
 
-The keyboard passthrough and one-second skip guard pass 97 macOS tests (91 unit and six integration tests), formatting, Clippy, the signed release bundle build, and the native full-screen focus/countdown check. Tests cover Space not activating Skip, the one-second boundary, early and delayed events, initially held keys, repeated presses, and START ordering. Native Carbon registration, duplicate-registration failure cleanup, release, and subsequent re-registration were also exercised without Accessibility permission. The native window check preserves AppKit's KVO class identity and verifies the underlying app stays active while the reminder is visible. The X11 backend typechecks in an isolated harness against the installed x11rb dependency and has a request-order regression test; a complete Linux build and live X11 check remain unavailable. Actual hardware typing, background clicks, multiple monitors, and modified/lock-key combinations still need manual checks. The installed application has not been replaced by this change.
+Standard macOS checks: `cargo test --all-targets`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `./scripts/check-install.sh`, and the signed release bundle build (`./scripts/package-macos.sh`).
 
-`./scripts/check-install.sh` checks macOS/Linux installation layouts in temporary homes, including running-app refusal, registration data, settings preservation, repeat install/uninstall, and interrupted macOS replacement rollback. A temporary packaged macOS copy passed native parent launch, duplicate prevention, refusal to uninstall while running, and restart after process exit. Login-job loading, logout/reboot startup, and Spotlight/Raycast discovery of a real installation have not been checked. The existing running app was left untouched; installation and uninstall refused it as intended.
+After `cargo build`, run `python3 scripts/check-macos-fullscreen.py` on macOS to check the reminder above a temporary native full-screen test app. The test app reactivates as the popup appears; it must be the frontmost app when sampled after `READY` and again during the countdown. The check also verifies the reminder stays above the same full-screen Space and preserves its full countdown. It closes both test processes automatically. Run native GUI checks outside a filesystem sandbox that blocks macOS window services.
 
-All 60 macOS tests (52 existing plus eight regression tests), formatting, Clippy, and the release bundle build pass. A native menu smoke check confirmed Restart Timer placement and action routing, reload preserving the countdown, restart preserving pause, and active-break/quitting guards. The packaged overlay covered the built-in display, including the menu bar and Dock, and AeroSpace did not list it as a tiled window. The user confirmed centered content, twelve visible postpone choices, Skip, Postpone, Tab/Enter, Escape, and a usable reminder when its image was missing. The packaged menu's Pause, Resume, Reload Config, Open Config, and Quit actions were checked manually. A one-minute parent run showed a reminder; choosing 10 min changed the menu to a next break in about 10 min. An idle snapshot showed 0.0% CPU, about 46 MiB resident memory, and no AeroSpace-managed parent window. Sleep/wake behavior, multiple monitors, workspace switching, and scrolling on a shorter display still require manual checks.
+## Verified on macOS
 
-Media-pause checks cover YAML defaults and invalid values, launch-time settings, duplicate/stale readiness, command errors and timeouts, and macOS automation against simulated apps/tabs, including an unresponsive background tab. A headless Chrome check with a fresh temporary profile paused a playing top-level media element and a same-origin iframe player while keeping an already-paused element paused. An earlier live Vivaldi check reproduced disabled JavaScript permission and a background-tab timeout. After enabling permission and updating the helper, it paused two muted test players across a page and same-origin iframe, preserved an already-paused player, and completed a scan across two windows in about three seconds. Its temporary test window and server were removed afterward. The subsequent active-tab-first and batched-metadata update has a regression check and compiles against the Safari and Vivaldi scripting dictionaries. A live Vivaldi comparison paused the active test media in about 100 ms and reduced the full scan from 3.0 seconds to 1.6 seconds, while pausing the iframe player and preserving already-paused media. Its temporary window and server were also removed. These timings describe that test run, not a latency guarantee. The later native-first ordering and Chromium tab-id re-check have regression checks and compile against the Safari, Chrome, and Vivaldi scripting dictionaries, but have not had a live browser run. Control of installed native players and other browsers still requires a manual check. The Linux media module and its tests typecheck against an installed Linux target; the complete Linux app and a live MPRIS session remain unverified.
+### Keyboard
 
-The 2026-10-03 review fixes verified startup fallback and failure feedback with seven native-menu assertions. A packaged parent using a temporary home survived invalid YAML, kept `--check-config` strict, reported a killed test overlay, and launched the next break after 60.2 seconds. The fullscreen/countdown check and whole-bundle signature verification passed. Secondary-display recovery has a readiness regression test but still needs a multi-monitor runtime check; failures inside eframe's native child-window creation remain outside that recovery. Automation-grant persistence after rebuilding/reinstallation also remains unverified.
+- Unit tests cover the one-second boundary, early and delayed events, initially held keys, repeated presses, START ordering, and egui Enter/Space never activating a button.
+- The native full-screen check passed with the current focus model: the background test app was frontmost when sampled after `READY` and during the countdown. It does not inject keys, so actual key delivery remains a manual check.
+- Native Carbon registration, duplicate-registration failure cleanup, release, and re-registration were exercised without Accessibility permission.
+- The focus and mouse-ordering overrides replace methods on the window's and view's existing classes instead of swapping in a subclass, which keeps AppKit's KVO class identity. The full-screen check runs against this code.
+- Direct OS keyboard-event injection and screen recording were unavailable under the macOS permissions used.
 
-The menu timer controls pass all 68 macOS tests, formatting, Clippy, and the signed release bundle build. An isolated native check verified all twelve Increase Timer choices, additive selections, reload updates, invalid-reload preservation, paused additions, and active-break/quitting guards. Take Break Now from a paused timer launched a real one-second overlay, completed its READY/START/ELAPSED flow, and resumed a full running interval. A revised native check confirmed that the menu-bar icon stays static with an empty title while the dropdown status advances from **Next break in 1:00** to **0:59** to **0:58**. A separate probe held the dropdown open in native menu-tracking mode and observed its first status row advance from **Next break in 1:00** to **Next break in 0:58** over 2.25 seconds, while the icon's title stayed empty.
+### Reminder window
 
-The popup presentation passes all 82 macOS tests, formatting, Clippy, and the signed release bundle build. Regression checks cover Skip hover and pressed styling, initial Skip focus, Enter/Space activation, Tab navigation, centering 1–12 postpone choices at four widths, equal text placement with and without an image, and scrolling back to the top while Skip stays focused. Transparency checks cover defaults, validation, snapshot propagation, alpha conversion, and reload preserving an active break's settings. Mouse movement and transient native-focus updates preserve the selection ring for both Skip and a Tab-selected postpone action. The native full-screen check reproduced READY while the background app still owned keyboard input before the focus fix, then passed with native keyboard ownership, stacking, and countdown verified under the activation race. Isolated test builds captured the reminder's own render buffer at 2× Retina scale and exercised egui input; the no-image, contain, cover, and missing-image/twelve-choice layouts were inspected. Controlled pointer-movement/focus-update captures retained an identical Skip outline and verified background alpha at 0%, 35%, 50%, 100%, and the omitted 15% default, with opaque foreground controls. Direct OS keyboard-event injection and screen recording were unavailable under the current macOS permissions.
+- The packaged overlay covered the built-in display, including the menu bar and Dock, and AeroSpace did not list it as a tiled window.
+- The user confirmed centered content, twelve visible postpone choices, Skip, Postpone, and a usable reminder when its image was missing.
+- Regression tests cover Skip hover and pressed styling, the initial Skip highlight (requested once, after START), centering 1–12 postpone choices at four widths, equal text placement with and without an image, and scrolling back to the top while Skip stays highlighted. Mouse movement and transient native-focus updates preserve the selection ring.
+- Transparency tests cover defaults, validation, snapshot propagation, alpha conversion, and reload preserving an active break's settings.
+- Isolated test builds captured the reminder's own render buffer at 2× Retina scale and exercised egui input; the no-image, contain, cover, and missing-image/twelve-choice layouts were inspected. Controlled pointer-movement/focus-update captures kept an identical Skip outline and verified background alpha at 0%, 35%, 50%, 100%, and the omitted 15% default, with opaque foreground controls.
+- Secondary-display recovery has a readiness regression test.
 
-Linux compilation and a live X11 tray/overlay check have **not** run yet. The current Mac lacks a matching Linux target standard library/toolchain and has no X11 session; macOS checks cannot establish X11 behavior.
+### Menu and timer
 
-File logging passes all 92 macOS tests (86 unit tests and six binary integration tests), formatting, Clippy, the isolated macOS/Linux installer checks, and the signed release bundle build. Binary tests run from unrelated working directories with stderr discarded and verify startup/config/overlay errors, structured records, append across restarts, expired-file cleanup, and stderr fallback when the log directory is blocked. Regression tests cover the exact 30-day cutoff, rollover without restart, the daily 1 MiB cap, complete records and cap enforcement across concurrent processes, absolute macOS/Linux paths, and panic logging before process exit. Installer checks require the unbounded LaunchAgent stderr redirect to be absent. A Linux cross-check remains unavailable because the active compiler lacks a matching Linux standard library; actual Spotlight/Raycast/dmenu launches and an installed login job have not been exercised for this change.
+- A native menu smoke check confirmed Restart Timer placement and action routing, reload preserving the countdown, restart preserving pause, and active-break/quitting guards.
+- The packaged menu's Pause, Resume, Reload Config, Open Config, and Quit actions were checked manually.
+- A one-minute parent run showed a reminder; choosing 10 min changed the menu to a next break in about 10 min.
+- An isolated native check verified all twelve Increase Timer choices, additive selections, reload updates, invalid-reload preservation, paused additions, and active-break/quitting guards.
+- Take Break Now from a paused timer launched a real one-second overlay, completed its READY/START/ELAPSED flow, and resumed a full running interval.
+- The menu-bar icon stays static with an empty title while the dropdown status advances from **Next break in 1:00** to **0:59** to **0:58**. A probe holding the dropdown open in native menu-tracking mode saw the status advance from **1:00** to **0:58** over 2.25 seconds.
+- An idle snapshot showed 0.0% CPU, about 46 MiB resident memory, and no AeroSpace-managed parent window.
+
+### Startup and failure recovery
+
+- Seven native-menu assertions covered startup fallback and failure feedback.
+- A packaged parent using a temporary home survived invalid YAML, kept `--check-config` strict, reported a killed test overlay, and launched the next break after 60.2 seconds.
+
+### Installation
+
+- `./scripts/check-install.sh` checks macOS/Linux installation layouts in temporary homes, including running-app refusal, registration data, settings preservation, repeat install/uninstall, interrupted macOS replacement rollback, and the absence of an unbounded LaunchAgent stderr redirect.
+- A temporary packaged macOS copy passed native parent launch, duplicate prevention, refusal to uninstall while running, and restart after process exit.
+
+### Media pause
+
+- Tests cover YAML defaults and invalid values, launch-time settings, duplicate/stale readiness, command errors and timeouts, and macOS automation against simulated apps/tabs, including an unresponsive background tab. Native-first ordering and the Chromium tab-id re-check have regression checks.
+- The helper compiles against the Safari, Chrome, and Vivaldi scripting dictionaries.
+- A headless Chrome check with a fresh temporary profile paused a playing top-level media element and a same-origin iframe player while keeping an already-paused element paused.
+- A live Vivaldi check reproduced disabled JavaScript permission and a background-tab timeout. After enabling permission, it paused two muted test players across a page and a same-origin iframe, preserved an already-paused player, and scanned two windows in about three seconds. With the active-tab-first update, it paused the active test media in about 100 ms and the full scan took 1.6 seconds instead of 3.0. These timings describe that test run, not a latency guarantee. Temporary test windows and servers were removed afterward.
+
+### Logging
+
+- Integration tests in `tests/logging.rs` run the binary from unrelated working directories with stderr discarded and verify startup/config/overlay errors, structured records, append across restarts, and expired-file cleanup. Concurrent processes keep complete records and respect the daily cap. The blocked-log-directory test captures stderr to assert the fallback diagnostic.
+- Unit tests in `src/logging.rs` cover the exact 30-day cutoff, rollover without restart, the daily 1 MiB cap with sequential writes, complete records across concurrent threads, absolute macOS/Linux paths, and panic logging before process exit.
+
+## Linux
+
+- The whole crate, including the X11 keyboard backend and Linux media module, passes `cargo clippy --all-targets -- -D warnings` for `aarch64-unknown-linux-gnu` using a nightly toolchain with `-Zbuild-std` and a `RUSTC_WRAPPER` that adds `-Zcrate-attr=feature(cfg_select)` when compiling eframe. This is a typecheck only.
+- The X11 keyboard backend has a request-order regression test, which has not run on Linux.
+- A complete Linux build, the Linux test suite, and a live X11 tray/overlay check have **not** run. The current Mac has no X11 session; macOS checks cannot establish X11 behavior.
+
+## Still open
+
+- Linux: complete build and tests, live X11 tray/overlay, a live MPRIS session, and dmenu discovery.
+- Sleep/wake behavior during an interval and during a visible break.
+- Multiple monitors, including secondary-display recovery and monitor disconnects. Failures inside eframe's native child-window creation remain outside that recovery.
+- Workspace switching and scrolling on a shorter display.
+- Actual key delivery to the underlying app (real hardware typing), background clicks, and modified/lock-key combinations while the reminder is visible.
+- Login-job loading, logout/reboot startup, and Spotlight/Raycast discovery of a real installation.
+- Automation-grant persistence after rebuilding or reinstalling.
+- A live browser run of the native-first ordering and Chromium tab-id re-check; control of installed native players and other browsers.
