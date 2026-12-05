@@ -239,6 +239,7 @@ pub fn run() -> Result<(), String> {
                 keyboard::Shortcuts::new(creation.egui_ctx.clone()).map_err(io::Error::other)?;
             place_root(&root, screens[0]).map_err(io::Error::other)?;
             let context = creation.egui_ctx.clone();
+            Overlay::install_fonts(&context);
             Overlay::install_visuals(&context, &snapshot);
             let (sender, receiver) = mpsc::channel();
             thread::spawn(move || {
@@ -252,6 +253,39 @@ pub fn run() -> Result<(), String> {
         }),
     )
     .map_err(|error| format!("cannot open reminder: {error}"))
+}
+
+/// Enlarges the popup's text, controls, and spacing together; sizes below are at 1.0.
+const SCALE: f32 = 1.35;
+const PROGRESS_WIDTH: f32 = 240.0 * SCALE;
+
+/// Opaque tones derived from the configured colors.
+#[derive(Clone, Copy)]
+struct Palette {
+    background: Color32,
+    foreground: Color32,
+    accent: Color32,
+    /// Secondary text: 6:1 or better on the default background, even over a light window.
+    muted: Color32,
+    /// Decorative outlines only; too faint for text.
+    faint: Color32,
+    /// Progress track and button outlines; visible whatever shows through the background.
+    hairline: Color32,
+}
+
+impl Palette {
+    fn new(snapshot: &Snapshot) -> Self {
+        let background = Overlay::color(&snapshot.background_color);
+        let foreground = Overlay::color(&snapshot.text_color);
+        Self {
+            background,
+            foreground,
+            accent: Overlay::color(&snapshot.accent_color),
+            muted: background.lerp_to_gamma(foreground, 0.70),
+            faint: background.lerp_to_gamma(foreground, 0.46),
+            hairline: background.lerp_to_gamma(foreground, 0.24),
+        }
+    }
 }
 
 struct Overlay {
@@ -330,15 +364,59 @@ impl Overlay {
         )
     }
 
+    /// Uses the macOS system font (SF Pro) when present; otherwise egui's bundled font.
+    fn install_fonts(context: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        match std::fs::read("/System/Library/Fonts/SFNS.ttf") {
+            Ok(bytes) => {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "system-ui".into(),
+                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "system-ui".into());
+                context.set_fonts(fonts);
+            }
+            Err(error) => {
+                log::warn!(target: "overlay_font", "cannot load the system font: {error}");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = context;
+    }
+
+    /// `size` is before [`SCALE`]. Weight and optical size only take effect with the
+    /// variable system font.
+    fn text(text: impl Into<String>, size: f32, weight: f32, color: Color32) -> RichText {
+        let size = size * SCALE;
+        RichText::new(text)
+            .size(size)
+            .color(color)
+            .variation(b"wght", weight)
+            .variation(b"opsz", size.clamp(17.0, 96.0))
+    }
+
+    fn eyebrow(text: &str, color: Color32) -> RichText {
+        Self::text(text, 12.0, 600.0, color).extra_letter_spacing(1.6 * SCALE)
+    }
+
     fn install_visuals(context: &egui::Context, snapshot: &Snapshot) {
-        let background = Self::color(&snapshot.background_color);
-        let foreground = Self::color(&snapshot.text_color);
-        let accent = Self::color(&snapshot.accent_color);
+        let Palette {
+            background,
+            foreground,
+            accent,
+            hairline,
+            ..
+        } = Palette::new(snapshot);
         let mut visuals = egui::Visuals::dark();
         visuals.override_text_color = Some(foreground);
-        visuals.widgets.inactive.bg_fill = background.lerp_to_gamma(foreground, 0.10);
+        visuals.widgets.inactive.bg_fill = background.lerp_to_gamma(foreground, 0.16);
         visuals.widgets.inactive.weak_bg_fill = visuals.widgets.inactive.bg_fill;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, foreground.gamma_multiply(0.28));
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, hairline);
         visuals.widgets.hovered.bg_fill = background.lerp_to_gamma(accent, 0.22);
         visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, accent);
@@ -349,28 +427,88 @@ impl Overlay {
         context.set_visuals(visuals);
     }
 
-    fn image_slot(ui: &mut egui::Ui, image: Option<&(egui::TextureHandle, ImageFit)>) {
+    fn image_slot(ui: &mut egui::Ui, (texture, fit): &(egui::TextureHandle, ImageFit)) {
         let bounds = egui::vec2(ui.available_width().min(640.0), 280.0);
         let (rect, _) = ui.allocate_exact_size(bounds, egui::Sense::hover());
-        if let Some((texture, fit)) = image {
-            let (size, uv) = image::geometry(texture.size_vec2(), bounds, *fit);
-            egui::Image::from_texture(texture)
-                .fit_to_exact_size(size)
-                .maintain_aspect_ratio(false)
-                .uv(uv)
-                .corner_radius(12)
-                .paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
-        }
+        let (size, uv) = image::geometry(texture.size_vec2(), bounds, *fit);
+        egui::Image::from_texture(texture)
+            .fit_to_exact_size(size)
+            .maintain_aspect_ratio(false)
+            .uv(uv)
+            .corner_radius(12)
+            .paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
     }
 
-    fn focus_ring(ui: &egui::Ui, response: &egui::Response, accent: Color32) {
+    fn galley(ui: &egui::Ui, text: RichText) -> std::sync::Arc<egui::Galley> {
+        egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+    }
+
+    /// Paints `m:ss` in equal-width digit cells so the readout holds still as it ticks;
+    /// egui cannot select the font's tabular figures.
+    fn countdown(ui: &mut egui::Ui, seconds: u64, color: Color32) -> egui::Response {
+        let label = format!("{}:{:02}", seconds / 60, seconds % 60);
+        let glyph = |c: char| Self::galley(ui, Self::text(c, 132.0, 200.0, color));
+        let digit = ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max);
+        let cells: Vec<_> = label
+            .chars()
+            .map(|c| {
+                let galley = glyph(c);
+                let width = if c.is_ascii_digit() {
+                    digit
+                } else {
+                    galley.size().x
+                };
+                (galley, width)
+            })
+            .collect();
+        let size = egui::vec2(
+            cells.iter().map(|(_, width)| width).sum(),
+            cells[0].0.size().y,
+        );
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let mut left = rect.left();
+        for (galley, width) in cells {
+            let position = egui::pos2(left + (width - galley.size().x) / 2.0, rect.top());
+            ui.painter().galley(position, galley, color);
+            left += width;
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
+        response
+    }
+
+    fn progress(ui: &mut egui::Ui, remaining_fraction: f32, palette: Palette) {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(PROGRESS_WIDTH, 3.0 * SCALE),
+            egui::Sense::hover(),
+        );
+        ui.painter()
+            .rect_filled(rect, 1.5 * SCALE, palette.hairline);
+        let mut filled = rect;
+        filled.set_width(PROGRESS_WIDTH * remaining_fraction.clamp(0.0, 1.0));
+        ui.painter()
+            .rect_filled(filled, 1.5 * SCALE, palette.accent);
+    }
+
+    /// About one repaint per physical pixel of progress, capped at 60 fps and at the
+    /// 250 ms the seconds readout needs.
+    fn repaint_interval(duration_seconds: u32, pixels_per_point: f32) -> Duration {
+        Duration::from_secs_f32(duration_seconds as f32 / (PROGRESS_WIDTH * pixels_per_point))
+            .clamp(Duration::from_millis(16), Duration::from_millis(250))
+    }
+
+    fn focus_ring(ui: &egui::Ui, response: &egui::Response, accent: Color32, scroll: bool) {
         if response.enabled() && ui.memory(|memory| memory.has_focus(response.id)) {
-            if response.gained_focus() {
+            if scroll && response.gained_focus() {
                 response.scroll_to_me(None);
             }
             ui.painter().rect_stroke(
                 response.rect.shrink(1.0),
-                8.0,
+                10.0 * SCALE,
                 Stroke::new(2.0, accent),
                 egui::StrokeKind::Inside,
             );
@@ -384,7 +522,7 @@ impl Overlay {
         Color32::from_rgba_unmultiplied(background.r(), background.g(), background.b(), alpha)
     }
 
-    fn centered_column(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    fn centered_column(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
         let available = ui.available_rect_before_wrap();
         let width = (available.width() - 40.0).clamp(1.0, 680.0);
         let left = available.center().x - width / 2.0;
@@ -397,7 +535,9 @@ impl Overlay {
                 .max_rect(rect)
                 .layout(egui::Layout::top_down(egui::Align::Center)),
             add_contents,
-        );
+        )
+        .response
+        .rect
     }
 
     fn actions(ui: &mut egui::Ui, snapshot: &Snapshot, enabled: bool) -> Option<Action> {
@@ -407,149 +547,174 @@ impl Overlay {
             input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
         });
         let width = ui.available_width();
-        let background = Self::color(&snapshot.background_color);
-        let foreground = Self::color(&snapshot.text_color);
-        let accent = Self::color(&snapshot.accent_color);
+        let palette = Palette::new(snapshot);
         let mut choice = None;
         ui.add_enabled_ui(enabled, |ui| {
-            let skip = ui
-                .scope(|ui| {
-                    let inactive = &mut ui.visuals_mut().widgets.inactive;
-                    inactive.bg_fill = background.lerp_to_gamma(accent, 0.16);
-                    inactive.weak_bg_fill = inactive.bg_fill;
-                    inactive.bg_stroke = Stroke::new(1.0, accent.gamma_multiply(0.65));
-                    ui.add_sized(
-                        [width, 48.0],
-                        egui::Button::new(
-                            RichText::new("Skip current break")
-                                .size(16.0)
-                                .strong()
-                                .color(foreground),
-                        )
-                        .corner_radius(8),
-                    )
-                })
-                .inner;
-            let focus_id = egui::Id::new(("initial-skip-focus", ui.ctx().viewport_id()));
-            if enabled && !ui.data(|data| data.get_temp::<bool>(focus_id).unwrap_or(false)) {
-                skip.request_focus();
-                ui.data_mut(|data| data.insert_temp(focus_id, true));
-            }
-            Self::focus_ring(ui, &skip, accent);
-            if skip.clicked() {
-                choice = Some(Action::Skip);
-            }
-            ui.add_space(20.0);
-            ui.label(
-                RichText::new("OR POSTPONE")
-                    .size(12.0)
-                    .strong()
-                    .color(accent),
-            );
-            ui.add_space(12.0);
-            let columns = if width >= 620.0 {
-                4
-            } else if width >= 420.0 {
-                3
-            } else if width >= 260.0 {
-                2
-            } else {
-                1
-            }
-            .min(snapshot.postpone_minutes.len());
-            let gap = 12.0;
-            let button_width = (width - gap * (columns - 1) as f32) / columns as f32;
+            ui.label(Self::eyebrow("POSTPONE", palette.muted));
+            ui.add_space(12.0 * SCALE);
+            let chip = egui::vec2(112.0, 40.0) * SCALE;
+            let gap = 10.0 * SCALE;
+            let columns = (((width + gap) / (chip.x + gap)) as usize)
+                .clamp(1, 4)
+                .min(snapshot.postpone_minutes.len());
             for (row_index, row) in snapshot.postpone_minutes.chunks(columns).enumerate() {
-                let row_width = button_width * row.len() as f32 + gap * (row.len() - 1) as f32;
+                if row_index > 0 {
+                    ui.add_space(gap);
+                }
+                let row_width = chip.x * row.len() as f32 + gap * (row.len() - 1) as f32;
                 ui.allocate_ui_with_layout(
-                    egui::vec2(row_width, 44.0),
+                    egui::vec2(row_width, chip.y),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for (offset, minutes) in row.iter().enumerate() {
-                            let index = row_index * columns + offset;
+                            let label = format!("{minutes} min");
                             let button = ui.add_sized(
-                                [button_width, 44.0],
-                                egui::Button::new(
-                                    RichText::new(format!("{minutes} min"))
-                                        .size(16.0)
-                                        .color(foreground),
-                                )
-                                .corner_radius(8),
+                                chip,
+                                egui::Button::new(Self::text(
+                                    label,
+                                    15.0,
+                                    500.0,
+                                    palette.foreground,
+                                ))
+                                .corner_radius(10.0 * SCALE),
                             );
-                            Self::focus_ring(ui, &button, accent);
+                            Self::focus_ring(ui, &button, palette.accent, true);
                             if button.clicked() {
-                                choice = Some(Action::Postpone(index));
+                                choice = Some(Action::Postpone(row_index * columns + offset));
                             }
                         }
                     },
                 );
-                ui.add_space(12.0);
+            }
+            ui.add_space(20.0 * SCALE);
+            let keycap = egui::Id::new("skip-keycap");
+            let hint = Self::galley(ui, Self::text("esc", 11.0, 500.0, palette.muted));
+            // The atom includes a lead that separates the keycap from the label.
+            let keycap_size = egui::vec2(hint.size().x + 18.0 * SCALE, 20.0 * SCALE);
+            let skip = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(232.0, 40.0) * SCALE,
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| {
+                        egui::Button::new((
+                            Self::text("Skip this break", 15.0, 500.0, palette.muted),
+                            egui::Atom::custom(keycap, keycap_size),
+                        ))
+                        .frame_when_inactive(false)
+                        .corner_radius(10.0 * SCALE)
+                        .atom_ui(ui)
+                    },
+                )
+                .inner;
+            if let Some(rect) = skip.rect(keycap) {
+                let cap = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 6.0 * SCALE, rect.top()),
+                    rect.max,
+                );
+                ui.painter().rect_stroke(
+                    cap,
+                    5.0 * SCALE,
+                    Stroke::new(1.0, palette.faint),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter()
+                    .galley(cap.center() - hint.size() / 2.0, hint, palette.muted);
+            }
+            let skip = skip.response;
+            let focus_id = egui::Id::new(("initial-skip-focus", ui.ctx().viewport_id()));
+            let initial =
+                enabled && !ui.data(|data| data.get_temp::<bool>(focus_id).unwrap_or(false));
+            if initial {
+                skip.request_focus();
+                ui.data_mut(|data| data.insert_temp(focus_id, true));
+            }
+            // Highlighting Skip at START must not scroll the countdown off a short display.
+            Self::focus_ring(ui, &skip, palette.accent, !initial);
+            if skip.clicked() {
+                choice = Some(Action::Skip);
             }
         });
         choice
     }
 
     fn paint(&self, ui: &mut egui::Ui, now: Instant) -> Option<Action> {
-        let foreground = Self::color(&self.snapshot.text_color);
-        let accent = Self::color(&self.snapshot.accent_color);
+        let remaining = self
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(now));
         let mut choice = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Self::background_fill(&self.snapshot)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add_space(32.0);
-                        Self::centered_column(ui, |ui| {
-                            ui.label(
-                                RichText::new("BREAK REMINDER")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(accent),
-                            );
-                            ui.add_space(16.0);
-                            let seconds = self
-                                .deadline
-                                .map(|deadline| {
-                                    deadline
-                                        .saturating_duration_since(now)
-                                        .as_millis()
-                                        .div_ceil(1000)
-                                })
-                                .unwrap_or(u128::from(self.snapshot.duration_seconds));
-                            ui.label(
-                                RichText::new(format!("{:02}:{:02}", seconds / 60, seconds % 60))
-                                    .size(112.0)
-                                    .color(accent),
-                            );
-                            ui.add_space(24.0);
-                            Self::image_slot(ui, self.image.as_ref());
-                            ui.add_space(24.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&self.snapshot.title)
-                                        .size(32.0)
-                                        .strong()
-                                        .color(foreground),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(10.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&self.snapshot.message)
-                                        .size(18.0)
-                                        .color(foreground),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(28.0);
-                            choice = Self::actions(ui, &self.snapshot, self.deadline.is_some());
-                        });
-                        ui.add_space(32.0);
-                    });
+                choice = Self::content(ui, &self.snapshot, self.image.as_ref(), remaining);
             });
+        choice
+    }
+
+    /// `remaining` is `None` until START; the readout then shows the full duration.
+    fn content(
+        ui: &mut egui::Ui,
+        snapshot: &Snapshot,
+        image: Option<&(egui::TextureHandle, ImageFit)>,
+        remaining: Option<Duration>,
+    ) -> Option<Action> {
+        let palette = Palette::new(snapshot);
+        let total = Duration::from_secs(u64::from(snapshot.duration_seconds));
+        let left = remaining.unwrap_or(total);
+        let viewport_height = ui.available_height();
+        let height_id = egui::Id::new(("reminder-content-height", ui.ctx().viewport_id()));
+        let measured = ui
+            .data(|data| data.get_temp::<f32>(height_id))
+            .unwrap_or(0.0);
+        let mut height = measured;
+        let mut choice = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Slightly above center reads as centered.
+                ui.add_space(((viewport_height - measured) / 2.0 - 16.0).max(32.0));
+                height = Self::centered_column(ui, |ui| {
+                    // Spacing below is explicit.
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(Self::eyebrow("BREAK REMINDER", palette.muted));
+                    ui.add_space(14.0 * SCALE);
+                    Self::countdown(
+                        ui,
+                        left.as_millis().div_ceil(1000) as u64,
+                        palette.foreground,
+                    );
+                    ui.add_space(14.0 * SCALE);
+                    Self::progress(ui, left.as_secs_f32() / total.as_secs_f32(), palette);
+                    ui.add_space(48.0 * SCALE);
+                    if let Some(image) = image {
+                        Self::image_slot(ui, image);
+                        ui.add_space(40.0 * SCALE);
+                    }
+                    ui.add(
+                        egui::Label::new(Self::text(
+                            &snapshot.title,
+                            34.0,
+                            600.0,
+                            palette.foreground,
+                        ))
+                        .wrap(),
+                    );
+                    ui.add_space(10.0 * SCALE);
+                    ui.add(
+                        egui::Label::new(Self::text(&snapshot.message, 18.0, 400.0, palette.muted))
+                            .wrap(),
+                    );
+                    ui.add_space(48.0 * SCALE);
+                    choice = Self::actions(ui, snapshot, remaining.is_some());
+                })
+                .height();
+                ui.add_space(32.0);
+            });
+        if (height - measured).abs() > 0.5 {
+            ui.data_mut(|data| data.insert_temp(height_id, height));
+            // Re-run the pass with the measured height so the first painted frame is centered.
+            ui.ctx().request_discard("center reminder content");
+        }
         choice
     }
 }
@@ -733,17 +898,17 @@ impl eframe::App for Overlay {
             context.request_repaint();
         }
         if let Some(deadline) = self.deadline {
-            context.request_repaint_after(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(250)),
-            );
+            context.request_repaint_after(deadline.saturating_duration_since(Instant::now()).min(
+                Self::repaint_interval(self.snapshot.duration_seconds, context.pixels_per_point()),
+            ));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use eframe::egui::{self, Rect, pos2, vec2};
 
     use super::{Overlay, Readiness, physical_to_logical, readiness};
@@ -775,6 +940,20 @@ mod tests {
         action
     }
 
+    /// Moves egui's selection from Skip, the last control, to the action before it.
+    /// egui applies Shift+Tab on the following pass.
+    fn select_previous_action(context: &egui::Context) {
+        let shift_tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        action_frame(context, true, vec![shift_tab]);
+        action_frame(context, true, vec![]);
+    }
+
     fn press(key: egui::Key) -> Vec<egui::Event> {
         vec![egui::Event::Key {
             key,
@@ -804,7 +983,7 @@ mod tests {
         Overlay::install_visuals(&context, &snapshot);
         action_frame(&context, true, vec![]);
         let skip_id = context.memory(|memory| memory.focused()).unwrap();
-        action_frame(&context, true, press(egui::Key::Tab));
+        select_previous_action(&context);
         let selected_id = context.memory(|memory| memory.focused()).unwrap();
         assert_ne!(selected_id, skip_id);
         let skip_rect = context.read_response(skip_id).unwrap().rect;
@@ -864,7 +1043,7 @@ mod tests {
 
         for stage in 0..2 {
             if stage == 1 {
-                action_frame(&context, true, press(egui::Key::Tab));
+                select_previous_action(&context);
             }
             let selected_id = context.memory(|memory| memory.focused()).unwrap();
             if stage == 1 {
@@ -974,33 +1153,145 @@ mod tests {
         }
     }
 
+    /// Renders the whole reminder once and returns each painted text with its rectangle.
+    fn page(
+        context: &egui::Context,
+        size: egui::Vec2,
+        snapshot: &Snapshot,
+        image: Option<&(egui::TextureHandle, crate::config::ImageFit)>,
+        remaining: Option<Duration>,
+    ) -> Vec<(String, Rect)> {
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                ..Default::default()
+            },
+            |ui| {
+                Overlay::content(ui, snapshot, image, remaining);
+            },
+        );
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn top(texts: &[(String, Rect)], wanted: &str) -> f32 {
+        texts
+            .iter()
+            .find(|(text, _)| text == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} was not painted"))
+            .1
+            .top()
+    }
+
     #[test]
-    fn image_and_no_image_keep_text_at_the_same_lower_position() {
+    fn image_area_appears_only_with_an_image_and_content_is_centered_on_first_pass() {
         let context = egui::Context::default();
+        let snapshot = Snapshot::from_config(&Config::default());
         let texture = context.load_texture(
             "test-image",
             egui::ColorImage::filled([1600, 1200], egui::Color32::WHITE),
             egui::TextureOptions::LINEAR,
         );
         let picture = (texture, crate::config::ImageFit::Contain);
-        let mut positions = Vec::new();
+        let mut title_offsets = Vec::new();
         for image in [None, Some(&picture)] {
-            let output = context.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 900.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    Overlay::centered_column(ui, |ui| {
-                        Overlay::image_slot(ui, image);
-                        positions.push(ui.label("Time for a break").rect.top());
-                    });
-                },
+            let context = egui::Context::default();
+            let texts = page(&context, vec2(1280.0, 1200.0), &snapshot, image, None);
+            let eyebrow = top(&texts, "BREAK REMINDER");
+            title_offsets.push(top(&texts, &snapshot.title) - eyebrow);
+            // One run_ui call: the discarded measuring pass must already center the content.
+            let height = context
+                .data(|data| {
+                    data.get_temp::<f32>(egui::Id::new((
+                        "reminder-content-height",
+                        egui::ViewportId::ROOT,
+                    )))
+                })
+                .unwrap();
+            let expected = (1200.0 - height) / 2.0 - 16.0;
+            assert!(
+                (eyebrow - expected).abs() < 0.5,
+                "image={}: top {eyebrow}, expected {expected}",
+                image.is_some()
             );
+        }
+        assert!(
+            (title_offsets[1] - title_offsets[0] - (280.0 + 40.0 * super::SCALE)).abs() < 0.5,
+            "{title_offsets:?}"
+        );
+    }
+
+    #[test]
+    fn initial_skip_highlight_keeps_the_countdown_in_view_on_short_displays() {
+        let context = egui::Context::default();
+        let mut snapshot = Snapshot::from_config(&Config::default());
+        snapshot.postpone_minutes = (1..=12).collect();
+        for pass in 0..3 {
+            let texts = page(
+                &context,
+                vec2(800.0, 600.0),
+                &snapshot,
+                None,
+                Some(Duration::from_secs(20)),
+            );
+            assert_eq!(top(&texts, "BREAK REMINDER"), 32.0, "pass {pass} scrolled");
+        }
+        let height = context
+            .data(|data| {
+                data.get_temp::<f32>(egui::Id::new((
+                    "reminder-content-height",
+                    egui::ViewportId::ROOT,
+                )))
+            })
+            .unwrap();
+        assert!(
+            height + 64.0 > 600.0,
+            "content must overflow for this check to mean anything"
+        );
+        assert!(context.memory(|memory| memory.focused().is_some()));
+    }
+
+    #[test]
+    fn countdown_digits_keep_a_fixed_width() {
+        let context = egui::Context::default();
+        Overlay::install_fonts(&context);
+        let mut widths = Vec::new();
+        for seconds in [0, 11, 18, 41, 59, 61] {
+            let output = context.run_ui(egui::RawInput::default(), |ui| {
+                widths.push(
+                    Overlay::countdown(ui, seconds, egui::Color32::WHITE)
+                        .rect
+                        .width(),
+                );
+            });
             output.drop_without_applying_deltas();
         }
-        assert!(positions[0] >= 280.0);
-        assert_eq!(positions[0], positions[1]);
+        assert!(
+            widths.iter().all(|width| (width - widths[0]).abs() < 0.01),
+            "{widths:?}"
+        );
+    }
+
+    #[test]
+    fn repaint_interval_tracks_progress_pixels_within_bounds() {
+        let retina = Overlay::repaint_interval(20, 2.0);
+        assert!(retina > Duration::from_millis(16) && retina < Overlay::repaint_interval(20, 1.0));
+        assert_eq!(Overlay::repaint_interval(1, 2.0), Duration::from_millis(16));
+        assert_eq!(
+            Overlay::repaint_interval(3600, 1.0),
+            Duration::from_millis(250)
+        );
     }
 
     #[test]
@@ -1043,7 +1334,7 @@ mod tests {
         assert!(context.memory(|memory| memory.focused().is_none()));
         action_frame(&context, true, vec![]);
         let skip_id = context.memory(|memory| memory.focused()).unwrap();
-        action_frame(&context, true, press(egui::Key::Tab));
+        select_previous_action(&context);
         assert_ne!(context.memory(|memory| memory.focused()), Some(skip_id));
         assert_eq!(action_frame(&context, true, press(egui::Key::Enter)), None);
     }
