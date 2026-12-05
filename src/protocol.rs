@@ -116,7 +116,6 @@ pub fn read_snapshot(reader: &mut impl Read) -> io::Result<Snapshot> {
     let snapshot: Snapshot = serde_saphyr::from_slice_with_options(
         &yaml,
         serde_saphyr::options! {
-            budget: serde_saphyr::budget! { max_reader_input_bytes: Some(MAX_SNAPSHOT_BYTES), },
             reject_unsupported_tags: true,
         },
     )
@@ -191,7 +190,7 @@ impl<W: Write> Output<W> {
         Ok(())
     }
 
-    pub fn terminal(&mut self, action: Action) -> io::Result<bool> {
+    pub fn terminal(&mut self, action: Action) -> io::Result<()> {
         if !self.ready {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -199,7 +198,7 @@ impl<W: Write> Output<W> {
             ));
         }
         if self.terminal {
-            return Ok(false);
+            return Ok(());
         }
         self.terminal = true;
         match action {
@@ -207,8 +206,7 @@ impl<W: Write> Output<W> {
             Action::Skip => self.writer.write_all(b"SKIP\n")?,
             Action::Postpone(index) => writeln!(self.writer, "POSTPONE {index}")?,
         }
-        self.writer.flush()?;
-        Ok(true)
+        self.writer.flush()
     }
 
     #[cfg(test)]
@@ -227,7 +225,7 @@ mod tests {
     };
 
     fn sample() -> Snapshot {
-        Snapshot::from_config(&crate::config::load("assets/default-config.yaml".as_ref()).unwrap())
+        Snapshot::from_config(&crate::config::Config::default())
     }
 
     #[test]
@@ -317,9 +315,9 @@ mod tests {
     fn writer_flushes_ready_and_only_first_terminal_action() {
         let mut output = Output::new(Vec::new());
         output.ready().unwrap();
-        assert!(output.terminal(Action::Postpone(0)).unwrap());
-        assert!(!output.terminal(Action::Elapsed).unwrap());
-        assert!(!output.terminal(Action::Skip).unwrap());
+        output.terminal(Action::Postpone(0)).unwrap();
+        output.terminal(Action::Elapsed).unwrap();
+        output.terminal(Action::Skip).unwrap();
         assert_eq!(output.into_inner(), b"READY\nPOSTPONE 0\n");
     }
 }

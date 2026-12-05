@@ -669,8 +669,7 @@ impl ChildObservation {
         if now >= self.deadline {
             self.timed_out = true;
             self.invalid_output = true;
-            let phase = if self.ready { "action" } else { "READY" };
-            self.fail(format!("overlay timed out waiting for {phase}"));
+            self.fail_timeout();
             return LineEvent::Invalid;
         }
         if !self.ready {
@@ -703,6 +702,11 @@ impl ChildObservation {
         if self.fault.is_none() {
             self.fault = Some(error);
         }
+    }
+
+    fn fail_timeout(&mut self) {
+        let phase = if self.ready { "action" } else { "READY" };
+        self.fail(format!("overlay timed out waiting for {phase}"));
     }
 
     fn eof(&mut self) {
@@ -741,8 +745,7 @@ impl ChildObservation {
         }
         self.timed_out = true;
         if self.first.is_none() {
-            let phase = if self.ready { "action" } else { "READY" };
-            self.fail(format!("overlay timed out waiting for {phase}"));
+            self.fail_timeout();
         }
         true
     }
@@ -1009,6 +1012,7 @@ mod tests {
     use std::{
         fs,
         io::Cursor,
+        path::PathBuf,
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -1018,7 +1022,7 @@ mod tests {
     };
 
     use crate::{
-        config,
+        config::{self, Config},
         protocol::{Action, Snapshot},
         timing::Tick,
     };
@@ -1027,6 +1031,17 @@ mod tests {
         AppState, ChildObservation, LineEvent, MenuNote, WorkerTimeouts, config_error_detail,
         initial_config, menu_error, read_line, run_child,
     };
+
+    fn temp_path(name: &str) -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "break-reminder-{name}-{}-{suffix}",
+            std::process::id()
+        ))
+    }
 
     #[test]
     fn config_menu_errors_survive_feedback_and_breaks_until_successful_reload() {
@@ -1089,17 +1104,10 @@ mod tests {
 
     #[test]
     fn initial_config_falls_back_to_defaults_on_invalid_yaml() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "break-reminder-initial-config-{}-{suffix}.yaml",
-            std::process::id()
-        ));
+        let path = temp_path("initial-config");
         fs::write(&path, "interval_minutes: 0\n").unwrap();
         let (config, error) = initial_config(&path);
-        assert_eq!(config, config::Config::default());
+        assert_eq!(config, Config::default());
         assert!(error.unwrap().contains("interval_minutes"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "interval_minutes: 0\n");
         fs::remove_file(path).unwrap();
@@ -1107,14 +1115,7 @@ mod tests {
 
     #[test]
     fn initial_config_uses_valid_settings_without_an_error() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "break-reminder-valid-initial-config-{}-{suffix}.yaml",
-            std::process::id()
-        ));
+        let path = temp_path("valid-initial-config");
         fs::write(&path, "interval_minutes: 25\n").unwrap();
         let (config, error) = initial_config(&path);
         assert_eq!(config.interval, Duration::from_secs(25 * 60));
@@ -1136,8 +1137,10 @@ mod tests {
     #[test]
     fn media_pauses_once_on_ready_using_the_launch_setting() {
         for (enabled, connected) in [(false, true), (true, true), (true, false)] {
-            let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-            config.pause_media = enabled;
+            let config = Config {
+                pause_media: enabled,
+                ..Config::default()
+            };
             let start = Instant::now();
             let due = start + config.interval;
             let mut app = AppState::new(config, start);
@@ -1164,9 +1167,11 @@ mod tests {
 
     #[test]
     fn ready_starts_child_and_postpone_uses_launch_snapshot() {
-        let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-        config.interval = Duration::from_secs(60);
-        config.display = Duration::from_secs(30);
+        let config = Config {
+            interval: Duration::from_secs(60),
+            display: Duration::from_secs(30),
+            ..Config::default()
+        };
         let start = Instant::now();
         let mut app = AppState::new(config, start);
         let Some(Tick::LaunchOverlay(id)) = app.timer.tick(start + Duration::from_secs(60)) else {
@@ -1191,8 +1196,10 @@ mod tests {
 
     #[test]
     fn menu_status_and_pause_follow_the_remaining_interval() {
-        let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-        config.interval = Duration::from_secs(120);
+        let config = Config {
+            interval: Duration::from_secs(120),
+            ..Config::default()
+        };
         let start = Instant::now();
         let mut app = AppState::new(config, start);
         assert_eq!(app.status_text(start), "Next break in 2:00");
@@ -1255,8 +1262,10 @@ mod tests {
 
     #[test]
     fn menu_restart_uses_current_settings_keeps_pause_and_rejects_active_breaks() {
-        let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-        config.interval = Duration::from_secs(120);
+        let config = Config {
+            interval: Duration::from_secs(120),
+            ..Config::default()
+        };
         let start = Instant::now();
         let mut app = AppState::new(config, start);
         assert!(app.restart(start + Duration::from_secs(70)));
@@ -1298,7 +1307,7 @@ mod tests {
 
     #[test]
     fn menu_increase_uses_configured_minutes_and_preserves_pause() {
-        let config = config::load("assets/default-config.yaml".as_ref()).unwrap();
+        let config = Config::default();
         let start = Instant::now();
         let interval = config.interval;
         let mut app = AppState::new(config, start);
@@ -1326,7 +1335,7 @@ mod tests {
     #[test]
     fn menu_take_break_now_reuses_ready_and_finish_and_resets_the_interval() {
         for paused in [false, true] {
-            let config = config::load("assets/default-config.yaml".as_ref()).unwrap();
+            let config = Config::default();
             let start = Instant::now();
             let mut app = AppState::new(config, start);
             if paused {
@@ -1356,14 +1365,7 @@ mod tests {
 
     #[test]
     fn reload_replaces_valid_config_but_keeps_invalid_settings_and_active_snapshot() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "break-reminder-reload-{}-{suffix}.yaml",
-            std::process::id()
-        ));
+        let path = temp_path("reload");
         fs::write(&path, "interval_minutes: 2\npostpone_minutes: [10, 15]\nappearance:\n  background_transparency_percent: 35\n").unwrap();
         let start = Instant::now();
         let config = config::load(&path).unwrap();
@@ -1418,18 +1420,10 @@ mod tests {
     fn cancellation_stops_a_running_child_without_waiting_for_its_timeout() {
         use std::os::unix::fs::PermissionsExt;
 
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "break-reminder-cancel-{}-{suffix}",
-            std::process::id()
-        ));
+        let path = temp_path("cancel");
         fs::write(&path, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        let snapshot =
-            Snapshot::from_config(&config::load("assets/default-config.yaml".as_ref()).unwrap());
+        let snapshot = Snapshot::from_config(&Config::default());
         let (_, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
@@ -1454,9 +1448,11 @@ mod tests {
 
     #[test]
     fn skip_and_elapsed_schedule_full_intervals() {
-        let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-        config.interval = Duration::from_secs(60);
-        config.display = Duration::from_secs(30);
+        let config = Config {
+            interval: Duration::from_secs(60),
+            display: Duration::from_secs(30),
+            ..Config::default()
+        };
         let start = Instant::now();
         let mut app = AppState::new(config, start);
         for (due, ready, action_at, action, next_due) in [
@@ -1504,9 +1500,11 @@ mod tests {
 
     #[test]
     fn early_elapsed_falls_back_once_and_stale_events_do_not_move_deadline() {
-        let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-        config.interval = Duration::from_secs(60);
-        config.display = Duration::from_secs(30);
+        let config = Config {
+            interval: Duration::from_secs(60),
+            display: Duration::from_secs(30),
+            ..Config::default()
+        };
         let start = Instant::now();
         let mut app = AppState::new(config, start);
         let Some(Tick::LaunchOverlay(id)) = app.timer.tick(start + Duration::from_secs(60)) else {
@@ -1643,8 +1641,10 @@ mod tests {
 
     #[test]
     fn spawn_failure_schedules_one_full_interval() {
-        let mut config = config::load("assets/default-config.yaml".as_ref()).unwrap();
-        config.interval = Duration::from_secs(60);
+        let config = Config {
+            interval: Duration::from_secs(60),
+            ..Config::default()
+        };
         let start = Instant::now();
         let mut app = AppState::new(config, start);
         let Some(Tick::LaunchOverlay(id)) = app.timer.tick(start + Duration::from_secs(60)) else {
@@ -1668,24 +1668,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fake_child_failures_are_bounded_and_reaped() {
-        use std::{
-            fs,
-            os::unix::fs::PermissionsExt,
-            time::{SystemTime, UNIX_EPOCH},
-        };
+        use std::os::unix::fs::PermissionsExt;
 
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "break-reminder-hung-child-{}-{suffix}",
-            std::process::id()
-        ));
+        let path = temp_path("hung-child");
         fs::write(&path, "#!/bin/sh\nprintf 'BROKEN\\n'\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        let snapshot =
-            Snapshot::from_config(&config::load("assets/default-config.yaml".as_ref()).unwrap());
+        let snapshot = Snapshot::from_config(&Config::default());
         let (start, receiver) = mpsc::channel();
         drop(start);
         assert!(

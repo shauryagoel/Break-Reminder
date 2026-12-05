@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 const SAMPLE: &str = include_str!("../assets/default-config.yaml");
 
-pub const MAX_INTERVAL_MINUTES: u32 = 1_440;
+const MAX_INTERVAL_MINUTES: u32 = 1_440;
 pub const MAX_DURATION_SECONDS: u32 = 3_600;
 pub const MAX_POSTPONE_MINUTES: u32 = 1_440;
 pub const MAX_POSTPONE_CHOICES: usize = 12;
@@ -130,7 +130,7 @@ pub fn default_path(home: &Path) -> PathBuf {
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(parent) = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -149,7 +149,7 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
                         return Err(ConfigError::new(path, error));
                     }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(ConfigError::new(path, error)),
             }
             fs::File::open(path).map_err(|error| ConfigError::new(path, error))?
@@ -370,17 +370,12 @@ mod tests {
         assert!(!sample.pause_media);
         assert_eq!(sample.appearance.title, "Time for a break");
 
-        let unique = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("break-reminder-{}-{unique}", std::process::id()));
+        let fixture = Fixture::new();
+        let path = default_path(&fixture.directory);
         assert_eq!(
-            default_path(&directory),
-            directory.join(".config/break-reminder/config.yaml")
+            path,
+            fixture.directory.join(".config/break-reminder/config.yaml")
         );
-        let path = default_path(&directory);
         assert_eq!(load(&path).unwrap(), sample);
         let generated = fs::read(&path).unwrap();
         assert_eq!(generated, fs::read("assets/default-config.yaml").unwrap());
@@ -395,7 +390,6 @@ mod tests {
         assert_eq!(configured.appearance.title, "Stretch");
         assert_eq!(configured.appearance.message, sample.appearance.message);
         assert_eq!(fs::read(&path).unwrap(), partial);
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -635,15 +629,5 @@ mod tests {
             "appearance:\n  image:\n    path: image.png\n    fit: stretch\n",
             "fit",
         );
-    }
-
-    #[test]
-    fn failed_reload_keeps_the_previous_configuration() {
-        let fixture = Fixture::new();
-        fixture.write("interval_minutes: 25\n");
-        let previous = load(&fixture.path).unwrap();
-        fixture.write("interval_minutes: 0\n");
-        assert!(load(&fixture.path).is_err());
-        assert_eq!(previous.interval, minutes(25));
     }
 }

@@ -110,13 +110,9 @@ fn launcher_errors_are_logged_without_stderr_or_a_project_working_directory() {
         .unwrap();
     assert_error(&output);
     assert!(output.stderr.is_empty());
-    assert!(
-        fixture
-            .logs()
-            .contains("Unknown argument: --invalid-startup-option")
-    );
-    assert_eq!(fs::read_dir(&fixture.working_directory).unwrap().count(), 0);
     let logs = fixture.logs();
+    assert!(logs.contains("Unknown argument: --invalid-startup-option"));
+    assert_eq!(fs::read_dir(&fixture.working_directory).unwrap().count(), 0);
     let entry: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
     assert_eq!(entry["event"], "startup_failed");
     assert_eq!(entry["level"], "ERROR");
@@ -164,8 +160,8 @@ fn overlay_startup_errors_use_file_logging_without_writing_to_protocol_stdout() 
     let fixture = Fixture::new();
     let output = fixture.command().arg("--overlay").output().unwrap();
     assert_error(&output);
-    assert!(fixture.logs().contains("invalid overlay settings"));
     let logs = fixture.logs();
+    assert!(logs.contains("invalid overlay settings"));
     let entry: serde_json::Value = serde_json::from_str(logs.trim()).unwrap();
     assert_eq!(entry["entry_point"], "overlay");
 }

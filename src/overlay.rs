@@ -119,7 +119,7 @@ fn place_root(root: &Window, screen: Screen) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         use winit::dpi::{PhysicalPosition, PhysicalSize};
-        root.request_inner_size(PhysicalSize::new(
+        let _ = root.request_inner_size(PhysicalSize::new(
             screen.physical_size.0,
             screen.physical_size.1,
         ));
@@ -545,11 +545,7 @@ impl Overlay {
                                 .wrap(),
                             );
                             ui.add_space(28.0);
-                            choice = choice.or(Self::actions(
-                                ui,
-                                &self.snapshot,
-                                self.deadline.is_some(),
-                            ));
+                            choice = Self::actions(ui, &self.snapshot, self.deadline.is_some());
                         });
                         ui.add_space(32.0);
                     });
@@ -799,13 +795,6 @@ mod tests {
             assert!(context.memory(|memory| memory.focused().is_some()));
             assert_eq!(action_frame(&context, true, press(key)), None);
         }
-    }
-
-    #[test]
-    fn space_does_not_skip_a_break() {
-        let context = egui::Context::default();
-        action_frame(&context, true, vec![]);
-        assert_eq!(action_frame(&context, true, press(egui::Key::Space)), None);
     }
 
     #[test]

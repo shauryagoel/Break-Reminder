@@ -208,7 +208,6 @@ fn append(directory: &Path, now: OffsetDateTime, line: &[u8]) -> io::Result<()> 
 mod tests {
     use super::*;
     use std::{
-        fs,
         sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -266,7 +265,7 @@ mod tests {
     #[test]
     fn retention_keeps_today_and_previous_29_days_and_preserves_other_entries() {
         let dir = TestDirectory::new();
-        let today = Date::from_calendar_date(2026, time::Month::October, 4).unwrap();
+        let today = Date::from_calendar_date(2026, Month::October, 4).unwrap();
         for name in [
             "break-reminder-2026-09-04.log",
             "break-reminder-2026-09-05.log",
@@ -287,7 +286,7 @@ mod tests {
     #[test]
     fn appends_survive_restarts_and_roll_over_without_restart() {
         let dir = TestDirectory::new();
-        let first = Date::from_calendar_date(2026, time::Month::October, 4)
+        let first = Date::from_calendar_date(2026, Month::October, 4)
             .unwrap()
             .midnight()
             .assume_utc();
@@ -311,9 +310,9 @@ mod tests {
     }
 
     #[test]
-    fn daily_size_cap_holds_across_writers_and_resets_next_day() {
+    fn daily_size_cap_counts_existing_bytes_and_resets_next_day() {
         let dir = TestDirectory::new();
-        let now = Date::from_calendar_date(2026, time::Month::October, 4)
+        let now = Date::from_calendar_date(2026, Month::October, 4)
             .unwrap()
             .midnight()
             .assume_utc();

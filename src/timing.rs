@@ -5,7 +5,6 @@ pub enum Tick {
     LaunchOverlay(u64),
 }
 
-#[derive(Clone, Copy)]
 pub enum Completion {
     Elapsed,
     Skip,
@@ -242,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_skip_failure_and_close_start_a_full_interval_once() {
+    fn elapsed_skip_and_failure_start_a_full_interval_once() {
         let start = Instant::now();
         for (completion, visible, finish_second) in [
             (Completion::Elapsed, true, 91),
@@ -436,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn take_break_now_uses_normal_skip_postpone_failure_and_close_schedules() {
+    fn take_break_now_uses_normal_skip_postpone_and_failure_schedules() {
         let start = Instant::now();
         for (completion, delay, visible) in [
             (Completion::Skip, 60, true),
