@@ -49,6 +49,7 @@ A small Rust menu-bar app that reminds you to take regular breaks.
 ## Menu
 
 - Status row: time to next break, **Paused**, or **Break in progress**.
+- **Today** submenu: breaks shown, taken, skipped, postponed, time rested, last break taken, and taken streak. Resets at local midnight and when the app quits.
 - **Pause / Resume**, **Restart Timer**, **Increase Timer**, **Take Break Now**.
 - **Reload Config**, **Open Config**, **Quit Break Reminder**.
 

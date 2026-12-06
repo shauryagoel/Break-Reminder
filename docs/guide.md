@@ -83,6 +83,13 @@ The tray uses the StatusNotifier protocol; your desktop needs a StatusNotifier w
 ## Menu
 
 - **Next break in M:SS** status row updates once per second while running; it shows **Paused** or **Break in progress** in those states. The menu-bar icon itself stays static.
+- **Today: T of N taken** (or **Today: no breaks yet**) opens a submenu of today's stats:
+  - **Shown**: breaks that ended by countdown, Skip, or Postpone. A break that fails or closes without an action is not counted.
+  - **Taken**: the countdown reached zero. **Skipped** and **Postponed**: the matching button or key was used.
+  - **Rested**: total time break screens were visible, including partial time before Skip or Postpone.
+  - **Last taken**: local 24-hour time of the last taken break.
+  - **Streak**: breaks taken in a row; Skip or Postpone resets it to 0.
+  - Stats are kept in memory only. They reset at local midnight and when the app quits or restarts. A break counts for the day you took, skipped, or postponed it. On macOS, Today also refreshes when the day changes and when you open the menu. On Linux, while paused or on a break, it can show the previous day for up to a minute after midnight.
 - **Pause** keeps the remaining interval; **Resume** continues it.
 - **Restart Timer** resets the countdown to the latest configured full interval and keeps a paused timer paused.
 - **Increase Timer → Add N min** offers every configured postpone choice, in the same order. Each selection adds that duration to the current remaining time, including a postponed countdown; repeated selections accumulate, and a paused timer stays paused. Reloading updates these choices.

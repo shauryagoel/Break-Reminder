@@ -36,6 +36,8 @@ After `cargo build`, run `python3 scripts/check-macos-fullscreen.py` on macOS to
 - Take Break Now from a paused timer launched a real one-second overlay, completed its READY/START/ELAPSED flow, and resumed a full running interval.
 - The menu-bar icon stays static with an empty title while the dropdown status advances from **Next break in 1:00** to **0:59** to **0:58**. A probe holding the dropdown open in native menu-tracking mode saw the status advance from **1:00** to **0:58** over 2.25 seconds.
 - An idle snapshot showed 0.0% CPU, about 46 MiB resident memory, and no AeroSpace-managed parent window.
+- Today stats: unit tests cover counts, streak, rest time, the local-midnight reset, failures and rejected outcomes not counting, and an action read at 23:59:58 but processed after midnight counting for the earlier day. A macOS unit test posts the calendar-day-changed notification and sees the observer run once. An isolated debug run with a temporary home completed a real two-second break with no logged errors.
+- Not yet observed: the Today submenu text in the native menu (the probe terminal lacks Accessibility access), its refresh when the menu opens, and Apple posting the day-changed notification at a real midnight or wake.
 
 ### Startup and failure recovery
 
@@ -68,7 +70,8 @@ After `cargo build`, run `python3 scripts/check-macos-fullscreen.py` on macOS to
 ## Still open
 
 - Linux: complete build and tests, live X11 tray/overlay, a live MPRIS session, and dmenu discovery.
-- Sleep/wake behavior during an interval and during a visible break.
+- Sleep/wake behavior during an interval and during a visible break, including that Rested excludes sleep and that a paused app slept across midnight shows an empty Today on wake.
+- Linux Today reset at local midnight in a live X11 session.
 - Multiple monitors, including secondary-display recovery and monitor disconnects. Failures inside eframe's native child-window creation remain outside that recovery.
 - Workspace switching and scrolling on a shorter display.
 - Actual key delivery to the underlying app (real hardware typing), background clicks, and modified/lock-key combinations while the reminder is visible.
