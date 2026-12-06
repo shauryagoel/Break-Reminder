@@ -1,5 +1,6 @@
-use std::{ffi::c_char, sync::OnceLock};
+use std::{ffi::c_char, ptr::NonNull, sync::OnceLock};
 
+use block2::RcBlock;
 use objc2::{
     MainThreadMarker,
     rc::Retained,
@@ -9,9 +10,27 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
 };
-use objc2_foundation::NSRect;
+use objc2_foundation::{
+    NSCalendarDayChangedNotification, NSNotification, NSNotificationCenter, NSRect,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
+
+/// Calls `changed` when the local calendar day changes. If the Mac sleeps through
+/// midnight, Apple posts it once on wake, with no timing guarantee.
+pub fn observe_day_change(changed: impl Fn() + Send + Sync + 'static) {
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| changed());
+    // A nil queue runs the sendable block on the posting thread. The center keeps
+    // the registration until it is removed, so the returned token can be dropped.
+    let _ = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSCalendarDayChangedNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+}
 
 pub fn screens() -> Result<Vec<NSRect>, String> {
     let mtm = MainThreadMarker::new().ok_or("screen lookup requires the main thread")?;
@@ -185,4 +204,33 @@ pub fn show_child(title: &str, frame: NSRect) -> Result<bool, String> {
         window.orderFrontRegardless();
     }
     Ok(window.isVisible() && window.frame() == frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use objc2_foundation::{NSCalendarDayChangedNotification, NSNotificationCenter};
+
+    use super::observe_day_change;
+
+    #[test]
+    fn day_change_notification_reaches_the_observer() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        observe_day_change({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        // A nil observer queue delivers synchronously on the posting thread.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(NSCalendarDayChangedNotification, None);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
 }

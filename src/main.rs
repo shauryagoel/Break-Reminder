@@ -6,6 +6,7 @@ mod macos_window;
 mod media;
 mod overlay;
 mod protocol;
+mod stats;
 mod timing;
 
 use std::{

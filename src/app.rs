@@ -11,8 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use time::OffsetDateTime;
 use tray_icon::{
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
 use winit::{
@@ -26,15 +27,18 @@ use crate::{
     config::{self, Config},
     media,
     protocol::{self, Action, Snapshot},
+    stats::{self, DayStats, Outcome},
     timing::{Completion, Tick, Timer},
 };
 
 enum AppEvent {
     Menu(MenuEvent),
     Ready(u64),
-    Finished(u64, Result<(Action, Instant), String>),
+    Finished(u64, Result<(Action, Stamp), String>),
     Opened(Result<(), String>),
     MediaPaused(Result<(), String>),
+    /// The menu is opening or the local day changed; refresh the Today stats.
+    Refresh,
 }
 
 struct Active {
@@ -43,12 +47,14 @@ struct Active {
     start: Sender<()>,
     cancel: Arc<AtomicBool>,
     pause_media: bool,
+    shown_at: Option<Instant>,
 }
 
 struct AppState {
     config: Config,
     timer: Timer,
     active: Option<Active>,
+    stats: DayStats,
 }
 
 impl AppState {
@@ -58,6 +64,7 @@ impl AppState {
             config,
             timer,
             active: None,
+            stats: DayStats::default(),
         }
     }
 
@@ -70,6 +77,7 @@ impl AppState {
             start,
             cancel: cancel.clone(),
             pause_media: self.config.pause_media,
+            shown_at: None,
         });
         cancel
     }
@@ -147,12 +155,13 @@ impl AppState {
     }
 
     fn ready(&mut self, id: u64, now: Instant, pause_media: impl FnOnce()) -> bool {
-        let Some(active) = self.active.as_ref().filter(|active| active.id == id) else {
+        let Some(active) = self.active.as_mut().filter(|active| active.id == id) else {
             return false;
         };
         if !self.timer.visible(id, now) {
             return false;
         }
+        active.shown_at = Some(now);
         if active.start.send(()).is_err() {
             return false;
         }
@@ -165,32 +174,41 @@ impl AppState {
     fn finish(
         &mut self,
         id: u64,
-        action: Result<(Action, Instant), String>,
+        action: Result<(Action, Stamp), String>,
         now: Instant,
     ) -> Option<Result<(), String>> {
         let active = self.active.as_ref().filter(|active| active.id == id)?;
-        let (completion, at, mut result) = match action {
-            Ok((Action::Elapsed, at)) => (Completion::Elapsed, at, Ok(())),
-            Ok((Action::Skip, at)) => (Completion::Skip, at, Ok(())),
+        let (completion, outcome, mut result) = match action {
+            Ok((Action::Elapsed, stamp)) => {
+                (Completion::Elapsed, Some((Outcome::Taken, stamp)), Ok(()))
+            }
+            Ok((Action::Skip, stamp)) => {
+                (Completion::Skip, Some((Outcome::Skipped, stamp)), Ok(()))
+            }
             // `Action::parse_line` bounds the index by this same snapshot's choices.
-            Ok((Action::Postpone(index), at)) => {
+            Ok((Action::Postpone(index), stamp)) => {
                 let minutes = active.snapshot.postpone_minutes[index];
                 (
                     Completion::Postpone(Duration::from_secs(u64::from(minutes) * 60)),
-                    at,
+                    Some((Outcome::Postponed, stamp)),
                     Ok(()),
                 )
             }
             Err(error) => {
                 log::error!(target: "overlay_failed", "overlay {id}: {error}");
-                (Completion::Failed, now, Err(error))
+                (Completion::Failed, None, Err(error))
             }
         };
+        let at = outcome.map_or(now, |(_, stamp)| stamp.at);
         if !self.timer.complete(id, completion, at) {
             let error = "outcome arrived before its display deadline".to_owned();
             log::error!(target: "overlay_failed", "overlay {id}: {error}");
             self.timer.complete(id, Completion::Failed, now);
             result = Err(error);
+        } else if let (Some((outcome, stamp)), Some(shown_at)) = (outcome, active.shown_at) {
+            // Bucket by when the action was read, not when the child finished exiting.
+            let rested = stamp.at.saturating_duration_since(shown_at);
+            self.stats.record(outcome, rested, stamp.local);
         }
         self.active = None;
         Some(result)
@@ -267,6 +285,8 @@ fn config_error_detail<'a>(path: &Path, error: &'a str) -> &'a str {
 
 struct TrayMenu {
     status: MenuItem,
+    today: Submenu,
+    stats: [MenuItem; 7],
     pause: MenuItem,
     restart: MenuItem,
     increase: Submenu,
@@ -277,6 +297,14 @@ struct TrayMenu {
 impl TrayMenu {
     fn new(postpone: &[Duration]) -> Result<(Self, Menu), String> {
         let status = MenuItem::with_id("status", "Next break", false, None);
+        // Enabled so the submenu opens; its rows are read-only.
+        let today = Submenu::with_id("today", "Today", true);
+        let stats = std::array::from_fn(|index| {
+            MenuItem::with_id(format!("today_{index}"), "", false, None)
+        });
+        for item in &stats {
+            today.append(item).map_err(|error| error.to_string())?;
+        }
         let pause = MenuItem::with_id("pause", "Pause", true, None);
         let restart = MenuItem::with_id("restart", "Restart Timer", true, None);
         let increase = Submenu::with_id("increase", "Increase Timer", true);
@@ -298,6 +326,8 @@ impl TrayMenu {
         let quit = MenuItem::with_id("quit", "Quit Break Reminder", true, None);
         let menu = Menu::with_items(&[
             &status,
+            &today,
+            &PredefinedMenuItem::separator(),
             &pause,
             &restart,
             &increase,
@@ -313,6 +343,8 @@ impl TrayMenu {
         Ok((
             Self {
                 status,
+                today,
+                stats,
                 pause,
                 restart,
                 increase,
@@ -359,6 +391,15 @@ impl App {
         };
         if menu.status.text() != status {
             menu.status.set_text(status);
+        }
+        let (title, rows) = self.state.stats.rows(stats::local_now().date());
+        if menu.today.text() != title {
+            menu.today.set_text(title);
+        }
+        for (item, row) in menu.stats.iter().zip(rows) {
+            if item.text() != row {
+                item.set_text(row);
+            }
         }
         let pause = if self.state.timer.is_paused() {
             "Resume"
@@ -547,6 +588,7 @@ impl ApplicationHandler<AppEvent> for App {
                     self.report_break_error("Media pause failed", &error);
                 }
             }
+            AppEvent::Refresh => {}
         }
         self.refresh_menu(Instant::now());
     }
@@ -560,7 +602,12 @@ impl ApplicationHandler<AppEvent> for App {
             self.launch(id);
         }
         self.refresh_menu(now);
-        event_loop.set_control_flow(match self.state.next_status_refresh(now) {
+        let refresh = self.state.next_status_refresh(now);
+        // No day-change notification here: while paused or mid-break, wake each minute
+        // so the Today stats still reset at local midnight, even after sleep.
+        #[cfg(target_os = "linux")]
+        let refresh = refresh.or(Some(now + Duration::from_secs(60)));
+        event_loop.set_control_flow(match refresh {
             Some(deadline) => ControlFlow::WaitUntil(deadline),
             None => ControlFlow::Wait,
         });
@@ -629,7 +676,7 @@ struct ChildObservation {
     display: Duration,
     timeouts: WorkerTimeouts,
     ready: bool,
-    first: Option<(Action, Instant)>,
+    first: Option<(Action, Stamp)>,
     fault: Option<String>,
     invalid_output: bool,
     eof: bool,
@@ -662,7 +709,8 @@ impl ChildObservation {
         }
     }
 
-    fn line(&mut self, line: &str, now: Instant) -> LineEvent {
+    fn line(&mut self, line: &str, stamp: Stamp) -> LineEvent {
+        let now = stamp.at;
         if self.first.is_some() || self.invalid_output {
             return LineEvent::Ignored;
         }
@@ -685,7 +733,7 @@ impl ChildObservation {
         }
         match Action::parse_line(line, self.postpone_count) {
             Ok(action) => {
-                self.first = Some((action, now));
+                self.first = Some((action, stamp));
                 self.timed_out = false;
                 self.deadline = now + self.timeouts.exit_grace;
                 LineEvent::Action
@@ -722,7 +770,7 @@ impl ChildObservation {
         self.exit_success = Some(success);
     }
 
-    fn outcome(&self) -> Option<Result<(Action, Instant), String>> {
+    fn outcome(&self) -> Option<Result<(Action, Stamp), String>> {
         if !(self.eof || self.abandoned_output) || self.exit_success.is_none() {
             return None;
         }
@@ -751,8 +799,24 @@ impl ChildObservation {
     }
 }
 
+/// When the parent read an overlay line: `at` for timing, `local` for the Today stats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    at: Instant,
+    local: OffsetDateTime,
+}
+
+impl Stamp {
+    fn now() -> Self {
+        Self {
+            at: Instant::now(),
+            local: stats::local_now(),
+        }
+    }
+}
+
 enum PipeEvent {
-    Line(String, Instant),
+    Line(String, Stamp),
     ReadError(String),
     Eof,
     WriteError(String),
@@ -773,7 +837,7 @@ fn read_stdout(stdout: ChildStdout, events: Sender<PipeEvent>) {
         match read_line(&mut stdout) {
             Ok(Some(line)) => {
                 lines += 1;
-                if events.send(PipeEvent::Line(line, Instant::now())).is_err() {
+                if events.send(PipeEvent::Line(line, Stamp::now())).is_err() {
                     return;
                 }
             }
@@ -814,7 +878,7 @@ fn run_child(
     cancel: &AtomicBool,
     timeouts: WorkerTimeouts,
     mut on_ready: impl FnMut() -> Result<(), String>,
-) -> Result<(Action, Instant), String> {
+) -> Result<(Action, Stamp), String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("overlay cancelled for Quit".into());
     }
@@ -914,7 +978,7 @@ fn run_child(
             received.recv_timeout(wait)
         };
         match next {
-            Ok(PipeEvent::Line(line, at)) => match observed.line(&line, at) {
+            Ok(PipeEvent::Line(line, stamp)) => match observed.line(&line, stamp) {
                 LineEvent::Ready => {
                     if let Err(error) = on_ready() {
                         observed.fail(error);
@@ -986,6 +1050,29 @@ pub fn run(config_path: &Path) -> Result<(), String> {
             let _ = proxy.send_event(AppEvent::Menu(event));
         }
     }));
+    // On macOS this arrives just before the menu opens. The event loop handles it
+    // inside the menu's tracking loop, so the open menu shows the current day.
+    TrayIconEvent::set_event_handler(Some({
+        let proxy = proxy.clone();
+        move |event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button_state: MouseButtonState::Down,
+                    ..
+                }
+            ) {
+                let _ = proxy.send_event(AppEvent::Refresh);
+            }
+        }
+    }));
+    #[cfg(target_os = "macos")]
+    crate::macos_window::observe_day_change({
+        let proxy = proxy.clone();
+        move || {
+            let _ = proxy.send_event(AppEvent::Refresh);
+        }
+    });
     let mut app = App {
         state: AppState::new(config, Instant::now()),
         proxy,
@@ -1021,6 +1108,8 @@ mod tests {
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
+    use time::{Date, Month, OffsetDateTime};
+
     use crate::{
         config::{self, Config},
         protocol::{Action, Snapshot},
@@ -1028,9 +1117,17 @@ mod tests {
     };
 
     use super::{
-        AppState, ChildObservation, LineEvent, MenuNote, WorkerTimeouts, config_error_detail,
-        initial_config, menu_error, read_line, run_child,
+        AppState, ChildObservation, LineEvent, MenuNote, Stamp, WorkerTimeouts,
+        config_error_detail, initial_config, menu_error, read_line, run_child,
     };
+
+    /// A read time for tests that do not check the Today stats.
+    fn stamp(at: Instant) -> Stamp {
+        Stamp {
+            at,
+            local: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
 
     fn temp_path(name: &str) -> PathBuf {
         let suffix = SystemTime::now()
@@ -1158,7 +1255,10 @@ mod tests {
             assert_eq!(app.ready(id, due, || pauses += 1), connected);
             assert_eq!(pauses, usize::from(enabled && connected));
             assert!(!app.ready(id, due, || pauses += 1));
-            assert_eq!(app.finish(id, Ok((Action::Skip, due)), due), Some(Ok(())));
+            assert_eq!(
+                app.finish(id, Ok((Action::Skip, stamp(due))), due),
+                Some(Ok(()))
+            );
             assert!(!app.ready(id, due, || pauses += 1));
             assert_eq!(pauses, usize::from(enabled && connected));
             drop(receiver);
@@ -1186,12 +1286,90 @@ mod tests {
         assert_eq!(
             app.finish(
                 id,
-                Ok((Action::Postpone(1), start + Duration::from_secs(65))),
+                Ok((Action::Postpone(1), stamp(start + Duration::from_secs(65)))),
                 start + Duration::from_secs(70),
             ),
             Some(Ok(()))
         );
         assert_eq!(app.timer.deadline(), Some(start + Duration::from_secs(965)));
+    }
+
+    /// Shows one due break, then applies `action` read `seconds_after_ready` after it
+    /// became visible, at local time `read_local`. The parent applies outcomes after
+    /// the child exits, so processing happens five seconds after the read.
+    fn run_break(
+        app: &mut AppState,
+        action: Result<Action, String>,
+        seconds_after_ready: u64,
+        read_local: OffsetDateTime,
+    ) {
+        let due = app.timer.deadline().unwrap();
+        let Some(Tick::LaunchOverlay(id)) = app.timer.tick(due) else {
+            panic!("break was not due");
+        };
+        let (sender, _receiver) = mpsc::channel();
+        app.begin(id, Snapshot::from_config(&app.config), sender);
+        let ready = due + Duration::from_secs(1);
+        assert!(app.ready(id, ready, || {}));
+        let read = ready + Duration::from_secs(seconds_after_ready);
+        let stamp = Stamp {
+            at: read,
+            local: read_local,
+        };
+        app.finish(
+            id,
+            action.map(|action| (action, stamp)),
+            read + Duration::from_secs(5),
+        );
+    }
+
+    #[test]
+    fn todays_stats_use_the_local_time_each_action_was_read() {
+        let config = Config {
+            interval: Duration::from_secs(60),
+            display: Duration::from_secs(30),
+            ..Config::default()
+        };
+        let mut app = AppState::new(config, Instant::now());
+        let day = |number| Date::from_calendar_date(2026, Month::December, number).unwrap();
+        let local = |number, hour, minute, second| {
+            day(number)
+                .with_hms(hour, minute, second)
+                .unwrap()
+                .assume_utc()
+        };
+
+        // Read before midnight and processed after it: counts for the earlier day.
+        run_break(&mut app, Ok(Action::Elapsed), 30, local(6, 23, 59, 58));
+        let (title, rows) = app.stats.rows(day(6));
+        assert_eq!(title, "Today: 1 of 1 taken");
+        assert_eq!(
+            rows[4..],
+            ["Rested: 30s", "Last taken: 23:59", "Streak: 1 in a row"]
+        );
+        assert_eq!(app.stats.rows(day(7)).0, "Today: no breaks yet");
+
+        run_break(&mut app, Ok(Action::Skip), 5, local(7, 0, 0, 20));
+        run_break(&mut app, Ok(Action::Postpone(0)), 2, local(7, 0, 1, 0));
+        let failure = Err("overlay closed without an action".to_owned());
+        run_break(&mut app, failure, 9, local(7, 0, 2, 0));
+        // Rejected: elapsed before the display deadline counts as a failure.
+        run_break(&mut app, Ok(Action::Elapsed), 3, local(7, 0, 3, 0));
+        let (title, rows) = app.stats.rows(day(7));
+        assert_eq!(title, "Today: 0 of 2 taken");
+        assert_eq!(
+            rows,
+            [
+                "Shown: 2",
+                "Taken: 0",
+                "Skipped: 1",
+                "Postponed: 1",
+                "Rested: 7s",
+                "Last taken: none",
+                "Streak: 0 in a row",
+            ]
+        );
+        assert_eq!(app.stats.rows(day(6)).0, "Today: no breaks yet");
     }
 
     #[test]
@@ -1355,7 +1533,7 @@ mod tests {
             assert!(!app.increase(15, start));
             let finish = start + Duration::from_secs(2) + app.config.display;
             assert_eq!(
-                app.finish(id, Ok((Action::Elapsed, finish)), finish),
+                app.finish(id, Ok((Action::Elapsed, stamp(finish))), finish),
                 Some(Ok(()))
             );
             assert!(!app.timer.is_paused());
@@ -1403,7 +1581,7 @@ mod tests {
         assert_eq!(
             app.finish(
                 id,
-                Ok((Action::Postpone(1), start + Duration::from_secs(123))),
+                Ok((Action::Postpone(1), stamp(start + Duration::from_secs(123)))),
                 start + Duration::from_secs(123)
             ),
             Some(Ok(()))
@@ -1471,7 +1649,7 @@ mod tests {
             assert_eq!(
                 app.finish(
                     id,
-                    Ok((action, start + Duration::from_secs(action_at))),
+                    Ok((action, stamp(start + Duration::from_secs(action_at)))),
                     start + Duration::from_secs(action_at),
                 ),
                 Some(Ok(()))
@@ -1490,12 +1668,12 @@ mod tests {
             ChildObservation::new(2, Duration::from_secs(30), at, WorkerTimeouts::default());
         child.exited(true);
         assert!(child.outcome().is_none());
-        assert_eq!(child.line("READY\n", at), LineEvent::Ready);
-        assert_eq!(child.line("POSTPONE 1\n", at), LineEvent::Action);
-        assert_eq!(child.line("SKIP\n", at), LineEvent::Ignored);
+        assert_eq!(child.line("READY\n", stamp(at)), LineEvent::Ready);
+        assert_eq!(child.line("POSTPONE 1\n", stamp(at)), LineEvent::Action);
+        assert_eq!(child.line("SKIP\n", stamp(at)), LineEvent::Ignored);
         assert!(child.outcome().is_none());
         child.eof();
-        assert_eq!(child.outcome(), Some(Ok((Action::Postpone(1), at))));
+        assert_eq!(child.outcome(), Some(Ok((Action::Postpone(1), stamp(at)))));
     }
 
     #[test]
@@ -1516,7 +1694,7 @@ mod tests {
         let error = app
             .finish(
                 id,
-                Ok((Action::Elapsed, start + Duration::from_secs(62))),
+                Ok((Action::Elapsed, stamp(start + Duration::from_secs(62)))),
                 start + Duration::from_secs(63),
             )
             .unwrap()
@@ -1526,7 +1704,7 @@ mod tests {
         assert!(
             app.finish(
                 id,
-                Ok((Action::Postpone(0), start + Duration::from_secs(64))),
+                Ok((Action::Postpone(0), stamp(start + Duration::from_secs(64)))),
                 start + Duration::from_secs(65),
             )
             .is_none()
@@ -1540,7 +1718,7 @@ mod tests {
         let at = Instant::now();
         let mut child =
             ChildObservation::new(2, Duration::from_secs(30), at, WorkerTimeouts::default());
-        assert_eq!(child.line("SKIP\n", at), LineEvent::Invalid);
+        assert_eq!(child.line("SKIP\n", stamp(at)), LineEvent::Invalid);
         child.eof();
         assert!(child.outcome().is_none());
         child.exited(true);
@@ -1548,15 +1726,15 @@ mod tests {
 
         let mut child =
             ChildObservation::new(2, Duration::from_secs(30), at, WorkerTimeouts::default());
-        assert_eq!(child.line("READY\n", at), LineEvent::Ready);
-        assert_eq!(child.line("POSTPONE 9\n", at), LineEvent::Invalid);
+        assert_eq!(child.line("READY\n", stamp(at)), LineEvent::Ready);
+        assert_eq!(child.line("POSTPONE 9\n", stamp(at)), LineEvent::Invalid);
         child.eof();
         child.exited(true);
         assert!(child.outcome().unwrap().is_err());
 
         let mut child =
             ChildObservation::new(2, Duration::from_secs(30), at, WorkerTimeouts::default());
-        assert_eq!(child.line("READY\n", at), LineEvent::Ready);
+        assert_eq!(child.line("READY\n", stamp(at)), LineEvent::Ready);
         child.eof();
         child.exited(true);
         assert_eq!(
@@ -1566,7 +1744,7 @@ mod tests {
 
         let mut child =
             ChildObservation::new(2, Duration::from_secs(30), at, WorkerTimeouts::default());
-        assert_eq!(child.line("READY\n", at), LineEvent::Ready);
+        assert_eq!(child.line("READY\n", stamp(at)), LineEvent::Ready);
         child.eof();
         child.exited(false);
         assert_eq!(
@@ -1592,18 +1770,18 @@ mod tests {
         assert!(missing_ready.outcome().unwrap().is_err());
 
         let mut no_action = ChildObservation::new(2, Duration::from_secs(30), at, timeouts);
-        assert_eq!(no_action.line("READY\n", at), LineEvent::Ready);
+        assert_eq!(no_action.line("READY\n", stamp(at)), LineEvent::Ready);
         assert!(!no_action.timeout(at + Duration::from_secs(34)));
         assert!(no_action.timeout(at + Duration::from_secs(35)));
 
         let mut no_exit = ChildObservation::new(2, Duration::from_secs(30), at, timeouts);
-        assert_eq!(no_exit.line("READY\n", at), LineEvent::Ready);
-        assert_eq!(no_exit.line("SKIP\n", at), LineEvent::Action);
+        assert_eq!(no_exit.line("READY\n", stamp(at)), LineEvent::Ready);
+        assert_eq!(no_exit.line("SKIP\n", stamp(at)), LineEvent::Action);
         assert!(!no_exit.timeout(at + Duration::from_secs(2)));
         assert!(no_exit.timeout(at + Duration::from_secs(3)));
         no_exit.eof();
         no_exit.exited(false);
-        assert_eq!(no_exit.outcome(), Some(Ok((Action::Skip, at))));
+        assert_eq!(no_exit.outcome(), Some(Ok((Action::Skip, stamp(at)))));
     }
 
     #[test]
@@ -1615,9 +1793,9 @@ mod tests {
             exit_grace: Duration::from_secs(3),
         };
         let mut late = ChildObservation::new(2, Duration::from_secs(30), at, timeouts);
-        assert_eq!(late.line("READY\n", at), LineEvent::Ready);
+        assert_eq!(late.line("READY\n", stamp(at)), LineEvent::Ready);
         assert_eq!(
-            late.line("SKIP\n", at + Duration::from_secs(35)),
+            late.line("SKIP\n", stamp(at + Duration::from_secs(35))),
             LineEvent::Invalid
         );
         late.eof();
@@ -1625,17 +1803,20 @@ mod tests {
         assert!(late.outcome().unwrap().is_err());
 
         let mut buffered = ChildObservation::new(2, Duration::from_secs(30), at, timeouts);
-        assert_eq!(buffered.line("READY\n", at), LineEvent::Ready);
+        assert_eq!(buffered.line("READY\n", stamp(at)), LineEvent::Ready);
         assert!(buffered.timeout(at + Duration::from_secs(35)));
         assert_eq!(
-            buffered.line("POSTPONE 1\n", at + Duration::from_secs(34)),
+            buffered.line("POSTPONE 1\n", stamp(at + Duration::from_secs(34))),
             LineEvent::Action
         );
         buffered.eof();
         buffered.exited(false);
         assert_eq!(
             buffered.outcome(),
-            Some(Ok((Action::Postpone(1), at + Duration::from_secs(34))))
+            Some(Ok((
+                Action::Postpone(1),
+                stamp(at + Duration::from_secs(34))
+            )))
         );
     }
 
