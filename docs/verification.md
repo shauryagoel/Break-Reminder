@@ -37,7 +37,8 @@ After `cargo build`, run `python3 scripts/check-macos-fullscreen.py` on macOS to
 - The menu-bar icon stays static with an empty title while the dropdown status advances from **Next break in 1:00** to **0:59** to **0:58**. A probe holding the dropdown open in native menu-tracking mode saw the status advance from **1:00** to **0:58** over 2.25 seconds.
 - An idle snapshot showed 0.0% CPU, about 46 MiB resident memory, and no AeroSpace-managed parent window.
 - Today stats: unit tests cover counts, streak, rest time, the local-midnight reset, failures and rejected outcomes not counting, and an action read at 23:59:58 but processed after midnight counting for the earlier day. A macOS unit test posts the calendar-day-changed notification and sees the observer run once. An isolated debug run with a temporary home completed a real two-second break with no logged errors.
-- Not yet observed: the Today submenu text in the native menu (the probe terminal lacks Accessibility access), its refresh when the menu opens, and Apple posting the day-changed notification at a real midnight or wake.
+- Today rows are enabled so macOS does not gray them out: the label uses the secondary label color, the value the normal menu color, and clicks are ignored. The submenu's slight overlap with the main menu comes from AppKit's submenu placement (muda only calls `setSubmenu`), so it stays.
+- Not yet observed: the Today submenu text and row colors in the native menu (the probe terminal lacks Accessibility access), its refresh when the menu opens, and Apple posting the day-changed notification at a real midnight or wake.
 
 ### Startup and failure recovery
 

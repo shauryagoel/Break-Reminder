@@ -14,7 +14,7 @@ use std::{
 use time::OffsetDateTime;
 use tray_icon::{
     Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, TextStyle},
 };
 use winit::{
     application::ApplicationHandler,
@@ -297,10 +297,10 @@ struct TrayMenu {
 impl TrayMenu {
     fn new(postpone: &[Duration]) -> Result<(Self, Menu), String> {
         let status = MenuItem::with_id("status", "Next break", false, None);
-        // Enabled so the submenu opens; its rows are read-only.
         let today = Submenu::with_id("today", "Today", true);
+        // Enabled so macOS does not dim them; clicks on these ids are ignored.
         let stats = std::array::from_fn(|index| {
-            MenuItem::with_id(format!("today_{index}"), "", false, None)
+            MenuItem::with_id(format!("today_{index}"), "", true, None)
         });
         for item in &stats {
             today.append(item).map_err(|error| error.to_string())?;
@@ -398,7 +398,8 @@ impl App {
         }
         for (item, row) in menu.stats.iter().zip(rows) {
             if item.text() != row {
-                item.set_text(row);
+                let (label, value) = row.split_at(row.find(": ").map_or(0, |index| index + 2));
+                item.set_styled_text([(label, TextStyle::Secondary), (value, TextStyle::Default)]);
             }
         }
         let pause = if self.state.timer.is_paused() {
