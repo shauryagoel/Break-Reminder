@@ -14,7 +14,7 @@ A small Rust menu-bar app that reminds you to take regular breaks.
 
 ## Install
 
-- Needs Rust 1.95+. On Linux, also install the [X11 build packages](docs/guide.md#linuxx11).
+- Needs Rust 1.95+. On Linux, also install the [build, runtime, and tray packages](docs/guide.md#linuxx11).
 - Install for your user (no `sudo`; starts at next login): `./scripts/install.sh`
 - Uninstall (settings are kept): `./scripts/uninstall.sh`
 - Quit the app from its menu before installing or uninstalling.

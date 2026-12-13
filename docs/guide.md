@@ -69,16 +69,30 @@ Ad-hoc signatures identify a specific build, so rebuilding may prompt for Automa
 
 ### Linux/X11
 
-Build in an X11 session. For Debian and Ubuntu, the [pinned eframe 0.36.2 instructions](https://docs.rs/crate/eframe/0.36.2/source/README.md) recommend these packages:
+Build with the system C compiler as `cc` (see [Linux startup errors](#linux-failed-to-load-one-of-xlibs-shared-libraries) if Nix provides yours). Run the app in an X11 session.
+
+**Build packages.** For Debian and Ubuntu, the [pinned eframe 0.36.2 instructions](https://docs.rs/crate/eframe/0.36.2/source/README.md) recommend these packages. On Arch, the binary links only glibc and libgcc; on the tested desktop install, rustup plus `base-devel` (for `cc`) was enough:
 
 ```sh
-sudo apt install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+sudo apt install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev  # Debian/Ubuntu
+sudo pacman -S --needed base-devel                                                                    # Arch
 cargo test --all-targets
 cargo build --release
 ./target/release/break-reminder
 ```
 
-The tray uses the StatusNotifier protocol; your desktop needs a StatusNotifier watcher and host to display the icon. The selected [tray-icon KSNI backend](https://docs.rs/crate/tray-icon/0.25.1/source/README.md) does not require the GTK/AppIndicator packages listed for its default backend. **Open Config** also needs `xdg-open`. Both the parent and overlay select X11 if both X11 and Wayland display variables exist, but a session identified by `XDG_SESSION_TYPE=wayland` is rejected even if XWayland provides `DISPLAY`. A missing or empty `DISPLAY` is rejected too.
+**Runtime packages.** These libraries are loaded at run time, not linked at build time, so a successful build does not prove they are installed. A missing X11 or keyboard library stops startup. A missing OpenGL library or driver fails only when a break screen opens. `xdg-open` is used only by **Open Config**:
+
+```sh
+# Arch
+sudo pacman -S --needed libx11 libxcursor libxi libxext libxfixes libxrender libxcb libxkbcommon libxkbcommon-x11 libglvnd mesa xdg-utils
+# Debian/Ubuntu
+sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxi6 libxext6 libxfixes3 libxrender1 libxcb1 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 libegl1 libgl1 xdg-utils
+```
+
+`libglvnd`/`libegl1`/`libgl1` provide `libEGL.so.1` and `libGL.so.1`; they also need a driver such as Mesa.
+
+**Tray.** The tray uses the StatusNotifier protocol; your session needs an `org.kde.StatusNotifierWatcher` service and a tray that shows StatusNotifier icons. Without one, startup fails with `failed to register to the StatusNotifierWatcher`. Panels with only an XEmbed tray, such as polybar and i3bar, need the [snixembed](https://git.sr.ht/~steef/snixembed) bridge (Arch: `sudo pacman -S snixembed`). Start Break Reminder only after `snixembed --fork` returns, because the watcher is ready only then. i3 runs separate `exec` lines in parallel, so use one line: `exec --no-startup-id snixembed --fork && exec "$HOME/.local/bin/break-reminder"`. The selected [tray-icon KSNI backend](https://docs.rs/crate/tray-icon/0.25.1/source/README.md) does not require the GTK/AppIndicator packages listed for its default backend. Both the parent and overlay select X11 if both X11 and Wayland display variables exist, but a session identified by `XDG_SESSION_TYPE=wayland` is rejected even if XWayland provides `DISPLAY`. A missing or empty `DISPLAY` is rejected too.
 
 ## Menu
 
@@ -158,6 +172,37 @@ The packaged overlay has covered the tested Mac display without being listed as 
 if = 'test %{app-bundle-id} = com.breakreminder.app'
 run = 'layout floating'
 ```
+
+### Linux: Failed to load one of xlib's shared libraries
+
+The full message ends in `winit-0.30.13/src/platform_impl/linux/mod.rs:788: Failed to load one of xlib's shared libraries`. Either a [runtime package](#linuxx11) is missing, or the binary was linked by a non-system toolchain whose loader cannot see `/usr/lib`. Check the loader of the binary that failed (here the installed copy; use `target/release/break-reminder` for a build you ran directly):
+
+```sh
+readelf -l "$HOME/.local/bin/break-reminder" | grep interpreter
+```
+
+On x86-64 glibc systems, `/lib64/ld-linux-x86-64.so.2` is correct. A `/nix/store/...` path is Nix's loader, usually because Nix's `cc` came first in `PATH` during the build, for example with home-manager on Arch. Reinstall with the system linker; Cargo relinks when this changes (on aarch64, use `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` and `aarch64-unknown-linux-gnu`):
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/cc ./scripts/install.sh
+```
+
+Pass it on every reinstall, or set it once in `~/.cargo/config.toml`:
+
+```toml
+[target.x86_64-unknown-linux-gnu]
+linker = "/usr/bin/cc"
+```
+
+If Nix also puts an older `cargo` first, put rustup's `~/.cargo/bin` first in `PATH`; the build needs Rust 1.95+.
+
+### Linux: cannot create tray icon
+
+The message after `cannot create tray icon:` names the cause:
+
+- `failed to register to the StatusNotifierWatcher: org.freedesktop.DBus.Error.ServiceUnknown`: no StatusNotifier watcher is running on the session bus. Start one before the app; see [Tray](#linuxx11).
+- `no StatusNotifierHost exists`: a watcher is running but reports no tray to show the icon. Start a StatusNotifier tray, or the snixembed bridge for an XEmbed tray.
+- `D-Bus connection error`: the app cannot reach your session D-Bus. Start it from the graphical session, where `DBUS_SESSION_BUS_ADDRESS` is set.
 
 ### Chrome media pause on macOS
 
